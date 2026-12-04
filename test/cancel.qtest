@@ -125,6 +125,10 @@ class OdbcCancelTest inherits QUnit::Test {
         sm.setNetworkDefaultPolicy(True);
         sm.setFilesystemDefaultPolicy(True);
         Program p(PO_NO_CHILD_PO_RESTRICTIONS);
+%ifdef HAVE_SANDBOX_RAW_DATASOURCE_POLICY
+        # allow raw datasources (qore#8320, qore#8455): the sandboxed code creates the datasource that it cancels
+        sm.setRawDatasourcePolicy(True);
+%endif
         p.setSandboxManager(sm);
         p.loadModule("odbc");
         p.parse("
