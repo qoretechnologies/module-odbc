@@ -15,6 +15,7 @@ class ConnectionSetupTest inherits QUnit::Test {
         addTestCase("program interruption during connection", \interrupt());
         addTestCase("peer closure preserves the native error", \peerClosed());
         addTestCase("invalid timeout values", \invalidTimeout());
+        addTestCase("a sandbox refuses raw datasources by default", \rawDefault());
         set_return_value(main());
     }
 
@@ -41,11 +42,14 @@ class ConnectionSetupTest inherits QUnit::Test {
         if (mode == "interrupt") {
             p.setSandboxManager(sm);
         }
+        # this code creates the datasource and lends it to the worker, which only opens it: in interrupt mode the
+        # worker's Program has a sandbox, whose default raw datasource policy refuses a datasource whose target the
+        # sandboxed code chose itself (qore#8320, qore#8455), but not one that trusted code lent it
+        Datasource ds(cfg);
         p.parse("%modern
-sub run(Queue done, hash<auto> cfg) {
+sub run(Queue done, Datasource ds) {
     hash<auto> result;
     try {
-        Datasource ds(cfg);
         ds.open();
         result.err = \"NONE\";
     } catch (hash<ExceptionInfo> ex) {
@@ -54,7 +58,7 @@ sub run(Queue done, hash<auto> cfg) {
     }
     done.push(result);
 }", "connection-setup-worker");
-        int tid = background p.callFunction("run", done, cfg);
+        int tid = background p.callFunction("run", done, ds);
         *Socket peer = server.accept(5s);
         if (!peer) {
             hash<auto> result = done.get(1s);
@@ -121,5 +125,42 @@ sub run(Queue done, hash<auto> cfg) {
                     sprintf("timeout must fail before network access: %s", ex.err));
             }
         }
+    }
+
+    #! a sandbox that does not allow raw datasources refuses the open of a datasource that its code created, before
+    #! the driver connects (qore#8320, qore#8455)
+    rawDefault() {
+%ifndef HAVE_SANDBOX_RAW_DATASOURCE_POLICY
+        testSkip("this Qore has no raw datasource policy");
+%endif
+        Socket server();
+        server.bind("127.0.0.1:0", True);
+        server.listen();
+        on_exit server.close();
+        # every destination is allowed: only the raw datasource policy refuses the open
+        SandboxManager sm();
+        sm.setNetworkDefaultPolicy(True);
+        sm.setFilesystemDefaultPolicy(True);
+        Program p(PO_NO_CHILD_PO_RESTRICTIONS);
+        p.loadModule("odbc");
+        p.setSandboxManager(sm);
+        p.parse("%modern
+hash<auto> sub open(hash<auto> cfg) {
+    hash<auto> rv;
+    Datasource ds(cfg);
+    rv.created = True;
+    try {
+        ds.open();
+        rv.err = \"NONE\";
+    } catch (hash<ExceptionInfo> ex) {
+        rv.err = ex.err;
+    }
+    return rv;
+}", "raw-default");
+        hash<auto> rv = p.callFunction("open", config(server.getSocketInfo().port, 5));
+        assertTrue(rv.created, "the datasource is created");
+        assertEq("DATASOURCE-ACCESS-DENIED", rv.err, "the open is refused");
+        # a pending connection makes a listening socket readable
+        assertFalse(server.isDataAvailable(0), "the driver did not connect");
     }
 }

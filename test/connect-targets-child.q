@@ -37,6 +37,11 @@ p.parse(SandboxedSource, "sandboxed");
 SandboxManager sm();
 sm.setNetworkDefaultPolicy(True);
 sm.addNetworkDeniedIPRange(DeniedAddress + "/32");
+%ifdef HAVE_SANDBOX_RAW_DATASOURCE_POLICY
+# allow raw datasources (qore#8320, qore#8455): the sandboxed code chooses the connection target, which the
+# destination check is tested on
+sm.setRawDatasourcePolicy(True);
+%endif
 p.setSandboxManager(sm);
 
 list<auto> rv = ();
