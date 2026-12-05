@@ -36,5 +36,13 @@
     - local sockets and empty hosts, and lists of servers
     - libpq options set by the connection itself (\c pqopt)
 
+    @section odbc_sandbox_options Driver Options
+
+    The connection is checked against the policy of the code that chose it.  In a %Qore version with DBI destination
+    options (\c QORE_HAVE_DBI_DESTINATION_OPTIONS), the driver declares that the \c "conn" option chooses the
+    connection target (\c DBI_CAP_DESTINATION_OPTIONS): code that sets it has chosen the connection, and code that
+    only sets another option of a datasource that other code configured has not, so its sandbox does not check the
+    open.  With an older %Qore version, the setter of any option counts as code that chose the connection.
+
     @since odbc 2.0
 */
