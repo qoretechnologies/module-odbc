@@ -75,6 +75,12 @@ extern "C" DLLEXPORT void odbc_qore_module_desc(QoreModuleInfo& mod_info) {
 
 static DBIDriver* DBID_ODBC;
 
+// the capability is declared only if every option that chooses the connection target is registered with
+// QDBI_OPT_DESTINATION, which for "conn" needs the sensitive options too (qore#8343)
+#if defined(QORE_HAVE_DBI_DESTINATION_OPTIONS) && !defined(QORE_HAVE_DBI_SENSITIVE_OPTIONS)
+#error "a Qore with DBI destination options but without sensitive options is not supported"
+#endif
+
 // capabilities of this driver
 int DBI_ODBC_CAPS =
     DBI_CAP_TRANSACTION_MANAGEMENT
