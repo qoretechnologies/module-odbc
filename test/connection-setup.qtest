@@ -16,6 +16,7 @@ class ConnectionSetupTest inherits QUnit::Test {
         addTestCase("peer closure preserves the native error", \peerClosed());
         addTestCase("invalid timeout values", \invalidTimeout());
         addTestCase("a sandbox refuses raw datasources by default", \rawDefault());
+        addTestCase("the connection string option in upper case", \connUpperCase());
         set_return_value(main());
     }
 
@@ -162,5 +163,36 @@ hash<auto> sub open(hash<auto> cfg) {
         assertEq("DATASOURCE-ACCESS-DENIED", rv.err, "the open is refused");
         # a pending connection makes a listening socket readable
         assertFalse(server.isDataAvailable(0), "the driver did not connect");
+    }
+
+    #! the connection string option is found in any case of its name, as Qore looks options up (qore#8343)
+    /** With "CONN" taken for a connection attribute, the connection string would be "CONN=DRIVER={...};..." with no
+        driver, and the driver would never contact the fixture.
+    */
+    connUpperCase() {
+        Socket server();
+        server.bind("127.0.0.1:0", True);
+        server.listen();
+        on_exit server.close();
+        hash<auto> cfg = config(server.getSocketInfo().port, 5);
+        cfg.options.CONN = remove cfg.options.conn;
+        Datasource ds(cfg);
+        Queue done();
+        background sub () {
+            try {
+                ds.open();
+                done.push("NONE");
+            } catch (hash<ExceptionInfo> ex) {
+                done.push(ex.err);
+            }
+        }();
+        *Socket peer = server.accept(5s);
+        assertTrue(exists peer, "the driver contacted the fixture");
+        if (peer) {
+            peer.shutdown();
+            peer.close();
+        }
+        # the fixture is no database server
+        assertNeq("NONE", done.get(10s), "the open failed at the fixture");
     }
 }

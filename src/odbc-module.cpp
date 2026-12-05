@@ -75,9 +75,20 @@ extern "C" DLLEXPORT void odbc_qore_module_desc(QoreModuleInfo& mod_info) {
 
 static DBIDriver* DBID_ODBC;
 
+// the capability is declared only if every option that chooses the connection target is registered with
+// QDBI_OPT_DESTINATION, which for "conn" needs the sensitive options too (qore#8343)
+#if defined(QORE_HAVE_DBI_DESTINATION_OPTIONS) && !defined(QORE_HAVE_DBI_SENSITIVE_OPTIONS)
+#error "a Qore with DBI destination options but without sensitive options is not supported"
+#endif
+
 // capabilities of this driver
 int DBI_ODBC_CAPS =
     DBI_CAP_TRANSACTION_MANAGEMENT
+#ifdef QORE_HAVE_DBI_DESTINATION_OPTIONS
+    // the driver declares the options that choose the connection target ("conn"), so the setters of its other
+    // options are not counted as code that chose the connection (qore#8343)
+    | DBI_CAP_DESTINATION_OPTIONS
+#endif
     | DBI_CAP_CHARSET_SUPPORT
     | DBI_CAP_LOB_SUPPORT
     | DBI_CAP_STORED_PROCEDURES
@@ -500,7 +511,12 @@ static void odbc_module_init(QoreModuleInitContext& ctx, ExceptionSink& xsink) {
         stringTypeInfo);
     // the connection string can hold the user name and password (UID and PWD) and other secrets, so its value is
     // masked where Qore shows the options of a datasource (qore#7070)
-#ifdef QORE_HAVE_DBI_SENSITIVE_OPTIONS
+    // it also chooses the connection target (DSN, server, file), so its setter counts as code that chose the
+    // connection in the sandbox checks of the Qore library (qore#8343)
+#if defined(QORE_HAVE_DBI_SENSITIVE_OPTIONS) && defined(QORE_HAVE_DBI_DESTINATION_OPTIONS)
+    methods.registerOption(OPT_CONN, "set the ODBC connection string; it can hold credentials and is sensitive",
+        stringTypeInfo, QDBI_OPT_SENSITIVE | QDBI_OPT_DESTINATION);
+#elif defined(QORE_HAVE_DBI_SENSITIVE_OPTIONS)
     methods.registerOption(OPT_CONN, "set the ODBC connection string; it can hold credentials and is sensitive",
         stringTypeInfo, QDBI_OPT_SENSITIVE);
 #else

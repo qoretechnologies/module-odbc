@@ -860,7 +860,8 @@ int ODBCConnection::prepareConnectionString(Datasource* ds, QoreString& connStr,
                 if (*xsink) {
                     return -1;
                 }
-                if (!strcmp(hi.getKey(), "conn")) {
+                // the option names are case-insensitive, as for setOption()
+                if (!strcasecmp(hi.getKey(), OPT_CONN)) {
                     connStr.concat(tstr->c_str());
                 } else {
                     QoreString key(hi.getKey());
