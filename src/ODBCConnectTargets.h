@@ -381,8 +381,15 @@ static inline int checked_connection_string(const QoreString& conn_str, const Qo
     }
     std::string addr = addrs.get<const QoreListNode>()->retrieveEntry(0).get<const QoreStringNode>()->c_str();
     out.set(pin_keys(ck, kind, t, addr).c_str(), QCS_UTF8);
-    out.concat(&conn_str, xsink);
-    return *xsink ? -1 : 0;
+    // the caller's sink can already hold an exception (ODBC-TRANSACTION-ERROR of a reconnect after the connection
+    // was lost in a transaction), which is not a failure of this function
+    ExceptionSink xs;
+    out.concat(&conn_str, &xs);
+    if (xs) {
+        xsink->assimilate(xs);
+        return -1;
+    }
+    return 0;
 }
 #endif
 

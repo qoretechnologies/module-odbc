@@ -202,6 +202,7 @@ class OdbcReconnectSandboxTest inherits QUnit::Test {
     constructor() : QUnit::Test("ODBC reconnect sandbox", "1.0", \ARGV) {
         addTestCase("a reconnect to a destination that the tightened policy denies", \testNetworkDenied());
         addTestCase("a reconnect in a transaction that the tightened policy denies", \testTransactionDenied());
+        addTestCase("a reconnect in a transaction that the policy allows", \testTransactionAllowed());
         addTestCase("a reconnect after the raw datasource policy was revoked", \testRawPolicyRevoked());
         addTestCase("a reconnect that the policy allows", \testAllowed());
         addTestCase("a reconnect of a connection that no sandbox restricts", \testUnrestricted());
@@ -386,6 +387,40 @@ class OdbcReconnectSandboxTest inherits QUnit::Test {
         # the connection was aborted: the next use reopens it with Datasource::open(), whose check refuses it
         assertEq("NETWORK-ACCESS-DENIED", OdbcReconnectSandboxTest::selectError(p, ds, "select 1 as x"));
         assertEq(conns + 1, proxy.getConnections(), "no reopen");
+    }
+
+    #! the reconnect is checked while the operation's exception sink already holds ODBC-TRANSACTION-ERROR
+    testTransactionAllowed() {
+        checkEnv();
+        SandboxManager sm = OdbcReconnectSandboxTest::restricting();
+        Program p = OdbcReconnectSandboxTest::sandboxed(sm);
+        int conns = proxy.getConnections();
+        Datasource ds = p.callFunction("open_ds", proxyDs(), False);
+        on_exit ds.close();
+        ds.beginTransaction();
+        int old_pid = OdbcReconnectSandboxTest::pid(p, ds);
+
+        int dropped = proxy.getDropped();
+        proxy.arm();
+        try {
+            p.callFunction("do_select", ds, DropQuery);
+            fail("the query on the lost connection succeeded");
+        } catch (hash<ExceptionInfo> ex) {
+            # the transaction is lost; the reconnect is allowed, so it raises nothing else
+            assertEq("ODBC-TRANSACTION-ERROR", ex.err);
+            assertEq(NOTHING, ex.next);
+        }
+        assertEq(dropped + 1, proxy.getDropped(), "the connection was ended");
+        assertEq(conns + 2, proxy.getConnections(), "the driver reconnected");
+        # the lost transaction is ended on the reconnected connection
+        assertTrue(ds.currentThreadInTransaction());
+        ds.rollback();
+        assertFalse(ds.currentThreadInTransaction(), "the transaction lock was released");
+        # the reconnected connection is used without a reopen
+        int new_pid = OdbcReconnectSandboxTest::pid(p, ds);
+        assertNeq(old_pid, new_pid, "a new server session");
+        ds.commit();
+        assertEq(conns + 2, proxy.getConnections(), "no reopen");
     }
 
     testRawPolicyRevoked() {
