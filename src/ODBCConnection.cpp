@@ -192,6 +192,11 @@ int ODBCConnection::connect(ExceptionSink* xsink) {
     }
     // Preserve cancellation even when the native driver cannot cancel connection establishment.
     connected = SQL_SUCCEEDED(ret);
+    // a new connection is alive: the connection that was lost before a reconnect was found dead, which must not make
+    // the new one unusable
+    if (connected) {
+        isDead = false;
+    }
     if (qore_check_cancel(xsink, "connecting to the ODBC server")) {
         return -1;
     }

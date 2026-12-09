@@ -36,6 +36,22 @@
     - local sockets and empty hosts, and lists of servers
     - libpq options set by the connection itself (\c pqopt)
 
+    @section odbc_sandbox_reconnect Reconnects after a Lost Connection
+
+    When the ODBC driver reports that the connection was lost while a statement was executed (SQLSTATE \c 08S01,
+    communication link failure), the module connects again and executes the statement again.  With %Qore 3.0 or later
+    (\c QORE_HAS_DBI_CHECK_RECONNECT), this reconnect is decided as an open of the connection is, with the sandbox
+    policies in force at the time of the reconnect: the code that chose the connection must still be allowed to choose
+    one (\c DATASOURCE-ACCESS-DENIED), and the destination checked when the connection was opened must still be
+    allowed by the network policy (\c NETWORK-ACCESS-DENIED).  A refused reconnect does not connect: the statement
+    fails with the exception of the denial, and the connection is aborted, so that the next use of the datasource
+    reopens it with \c Datasource::open(), which checks it again.  A connection that no sandbox restricts reconnects as
+    before.
+
+    A driver that reports a lost connection with another SQLSTATE (psqlODBC reports a connection that the server ended
+    with the server's error, such as \c 57P01), or that reports the connection as dead before a statement is executed,
+    is not reconnected: the statement fails, and the connection must be reopened.
+
     @section odbc_sandbox_options Driver Options
 
     The connection is checked against the policy of the code that chose it.  In a %Qore version with DBI destination

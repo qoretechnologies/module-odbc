@@ -21,6 +21,10 @@
     - <b>Security</b>: the module reports the destinations of its connections for the PostgreSQL, MySQL and MariaDB
       drivers, so that code under a sandbox that restricts the network can connect where the policy of the sandbox
       allows, and connects only to the checked address; other connections are refused: see @ref odbcsandboxguide
+    - <b>Security</b>: the reconnect after a lost connection (SQLSTATE \c 08S01) is checked against the sandbox
+      policies in force at the time of the reconnect, as an open of the connection is, and a refused reconnect aborts
+      the connection (with %Qore 3.0 or later; see @ref odbc_sandbox_reconnect)
+      (<a href="https://github.com/qoretechnologies/qore/issues/8669">issue 8669</a>)
     - Native typed results through @ref Qore::SQL::Datasource::selectTyped() "Datasource::selectTyped()" and
       @ref Qore::SQL::Datasource::selectRowsTyped() "Datasource::selectRowsTyped()" when built with the corresponding Qore APIs
     - Columnar results through @ref Qore::SQL::Datasource::selectColumnar() "Datasource::selectColumnar()" and

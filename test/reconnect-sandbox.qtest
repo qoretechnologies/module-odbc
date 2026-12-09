@@ -1,0 +1,450 @@
+#!/usr/bin/env qore
+# -*- mode: qore; indent-tabs-mode: nil -*-
+# Copyright (C) 2026 Qore Technologies, s.r.o.
+# SPDX-License-Identifier: MIT
+
+# The driver's own reconnect after a lost connection (SQLSTATE 08S01) is checked against the sandbox as an open of
+# the connection is (qore#8669): the policies in force at the time of the reconnect decide it, so a destination that
+# the policy of the sandbox denies once the connection is open is not reached again; the refused reconnect aborts the
+# connection, and the next use reopens it with Datasource::open(), which checks it again.  A connection that the
+# policy allows, and one that no sandbox restricts, still reconnect, and can be used after the reconnect.
+#
+# The connections go through a TCP proxy of the test on 127.0.0.1, which counts the connections that it forwards to
+# the server and ends the one that sends the marker of a query when it is armed: psqlODBC reports a connection that
+# ended while it executed a statement as a communication link failure (08S01), which the driver reconnects after,
+# while a connection that the server ended itself (pg_terminate_backend()) is reported with the server's error
+# (57P01) or as dead before the execution, which the driver does not reconnect after.
+#
+# Runs against PostgreSQL (psqlODBC) given in QORE_DB_CONNSTR_ODBC with a connection string in the "conn" option that
+# names the driver and the server (Server or Servername, and Port).
+
+%modern
+%no-child-restrictions
+
+%requires QUnit
+
+# load the locally-built odbc binary module from the build directory
+%prepend-module-path "${SCRIPT_DIR}/../build"
+%requires odbc
+
+%exec-class OdbcReconnectSandboxTest
+
+#! the marker of the query that the armed proxy ends the connection of
+const DropMarker = "odbc-reconnect-drop";
+
+#! the query that the proxy ends the connection of when it is armed; it returns the server process of the connection
+const DropQuery = "select pg_backend_pid() as pid /* " + DropMarker + " */";
+
+#! the code under the sandbox: it creates and opens the datasource, so it chose the connection target
+const SandboxedSource = "
+Datasource sub open_ds(hash<auto> h, bool autocommit) {
+    Datasource ds(h);
+    ds.setAutoCommit(autocommit);
+    ds.open();
+    return ds;
+}
+
+auto sub do_select(Datasource ds, string sql) {
+    return ds.select(sql);
+}
+";
+
+#! a TCP proxy on 127.0.0.1 that forwards each connection to the server, and ends a connection on request
+/** When armed, the proxy ends the client connection that sends DropMarker (once), before the server gets the query,
+    so that the ODBC driver sees the connection end while it executes the statement
+*/
+class DropProxy {
+    private {
+        Socket listener();
+        string up_host;
+        int up_port;
+        int port;
+        #! the threads of the proxy
+        Counter threads();
+        Mutex m();
+        #! the open sockets, closed when the proxy stops
+        list<Socket> socks = ();
+        #! the number of connections forwarded to the server
+        int connections = 0;
+        #! the number of connections that the proxy ended
+        int dropped = 0;
+        bool armed;
+        bool quit;
+    }
+
+    constructor(string up_host, int up_port) {
+        self.up_host = up_host;
+        self.up_port = up_port;
+        listener.bindINET("127.0.0.1", "0", True);
+        listener.listen();
+        port = listener.getSocketInfo().port;
+        threads.inc();
+        on_error threads.dec();
+        background acceptLoop();
+    }
+
+    int getPort() {
+        return port;
+    }
+
+    #! ends the next connection that sends DropMarker
+    arm() {
+        AutoLock al(m);
+        armed = True;
+    }
+
+    int getConnections() {
+        AutoLock al(m);
+        return connections;
+    }
+
+    int getDropped() {
+        AutoLock al(m);
+        return dropped;
+    }
+
+    #! stops the proxy: closes its sockets and waits for its threads
+    stop() {
+        list<Socket> l;
+        {
+            AutoLock al(m);
+            quit = True;
+            l = socks;
+        }
+        # closing the listener ends the accept in progress, and closing a socket ends the receive in progress
+        listener.close();
+        map $1.close(), l;
+        threads.waitForZero();
+    }
+
+    private acceptLoop() {
+        on_exit threads.dec();
+        while (True) {
+            *Socket c;
+            try {
+                c = listener.accept();
+            } catch (hash<ExceptionInfo> ex) {
+                AutoLock al(m);
+                if (quit) {
+                    return;
+                }
+                rethrow;
+            }
+            if (!c) {
+                continue;
+            }
+            Socket u();
+            try {
+                u.connect(sprintf("%s:%d", up_host, up_port));
+            } catch (hash<ExceptionInfo> ex) {
+                # the client sees the connection end
+                c.close();
+                continue;
+            }
+            {
+                AutoLock al(m);
+                if (quit) {
+                    c.close();
+                    u.close();
+                    return;
+                }
+                socks += (c, u);
+                ++connections;
+            }
+            threads.inc();
+            background pump(c, u, True);
+            threads.inc();
+            background pump(u, c, False);
+        }
+    }
+
+    #! forwards the data of src to dst until src ends; then ends dst
+    private pump(Socket src, Socket dst, bool from_client) {
+        on_exit {
+            dst.close();
+            threads.dec();
+        }
+        try {
+            while (True) {
+                binary b = src.recvBinary(-1);
+                if (!b) {
+                    break;
+                }
+                if (from_client && b.toString().find(DropMarker) >= 0) {
+                    AutoLock al(m);
+                    if (armed) {
+                        armed = False;
+                        ++dropped;
+                        # the query is not forwarded: the connection ends before the server gets it
+                        src.close();
+                        break;
+                    }
+                }
+                dst.send(b);
+            }
+        } catch (hash<ExceptionInfo> ex) {
+            # the connection ended
+        }
+    }
+}
+
+class OdbcReconnectSandboxTest inherits QUnit::Test {
+    private {
+        #! the datasource hash of QORE_DB_CONNSTR_ODBC, if it can be used
+        *hash<auto> dsh;
+        #! the "conn" option without the server and port keys
+        string conn_rest;
+        #! why the test cannot run
+        *string skip_reason;
+        *DropProxy proxy;
+    }
+
+    constructor() : QUnit::Test("ODBC reconnect sandbox", "1.0", \ARGV) {
+        addTestCase("a reconnect to a destination that the tightened policy denies", \testNetworkDenied());
+        addTestCase("a reconnect in a transaction that the tightened policy denies", \testTransactionDenied());
+        addTestCase("a reconnect after the raw datasource policy was revoked", \testRawPolicyRevoked());
+        addTestCase("a reconnect that the policy allows", \testAllowed());
+        addTestCase("a reconnect of a connection that no sandbox restricts", \testUnrestricted());
+        set_return_value(main());
+    }
+
+    globalSetUp() {
+        *string connstr = ENV.QORE_DB_CONNSTR_ODBC;
+        if (!connstr) {
+            skip_reason = "QORE_DB_CONNSTR_ODBC is not set";
+            return;
+        }
+        {
+            Datasource ds(connstr);
+            ds.open();
+            if (ds.getDriverRealName() != "PostgreSQL") {
+                skip_reason = "QORE_DB_CONNSTR_ODBC does not give a PostgreSQL connection";
+                return;
+            }
+        }
+        hash<auto> h = parse_datasource(connstr);
+        *string conn = h.options.conn;
+        # a value in braces can hold ";": the connection string is not rewritten then
+        if (!conn || conn =~ /[{}]/) {
+            skip_reason = "QORE_DB_CONNSTR_ODBC has no \"conn\" option without braces that can be rewritten";
+            return;
+        }
+        *string host;
+        int port = 5432;
+        list<string> rest = ();
+        foreach string kv in (conn.split(";")) {
+            *list<*string> m = (kv =~ x/^\s*([^=]+?)\s*=\s*(.*?)\s*$/);
+            if (!m) {
+                if (kv =~ /\S/) {
+                    rest += kv;
+                }
+                continue;
+            }
+            switch (m[0].upr()) {
+                case "SERVER":
+                case "SERVERNAME":
+                    host = m[1];
+                    break;
+                case "PORT":
+                    port = m[1].toInt();
+                    break;
+                case "DSN":
+                case "PQOPT":
+                    skip_reason = sprintf("the \"conn\" option of QORE_DB_CONNSTR_ODBC has %s", m[0].upr());
+                    return;
+                default:
+                    rest += kv;
+                    break;
+            }
+        }
+        if (!host || host =~ /^\// || host =~ /,/) {
+            skip_reason = "QORE_DB_CONNSTR_ODBC does not name one server host";
+            return;
+        }
+        conn_rest = rest.join(";");
+        dsh = h;
+        proxy = new DropProxy(host, port);
+    }
+
+    globalTearDown() {
+        if (proxy) {
+            proxy.stop();
+        }
+    }
+
+    #! skips the test case if the test cannot run
+    private checkEnv() {
+        if (skip_reason) {
+            testSkip(skip_reason);
+        }
+    }
+
+    #! returns the datasource hash of a connection through the proxy
+    private hash<auto> proxyDs() {
+        hash<auto> h = dsh;
+        h.options.conn = sprintf("%s;Server=127.0.0.1;Port=%d", conn_rest, proxy.getPort());
+        return h;
+    }
+
+    #! a sandbox that lets its code choose the target of a datasource and allows everything else, with a restricting
+    #! rule (a denied range where no destination of the test is), so that it restricts network access
+    static SandboxManager restricting() {
+        SandboxManager sm();
+        sm.setRawDatasourcePolicy(True);
+        sm.setNetworkDefaultPolicy(True);
+        sm.setFilesystemDefaultPolicy(True);
+        sm.addNetworkDeniedIPRange("203.0.113.0/24");
+        return sm;
+    }
+
+    #! returns a Program that the sandbox governs, with SandboxedSource
+    static Program sandboxed(SandboxManager sm) {
+        Program p(PO_NEW_STYLE);
+        p.setSandboxManager(sm);
+        p.parse(SandboxedSource, "sandboxed");
+        return p;
+    }
+
+    #! returns the server process of the connection, from the sandboxed code
+    static int pid(Program p, Datasource ds, string sql = "select pg_backend_pid() as pid") {
+        return p.callFunction("do_select", ds, sql).pid[0];
+    }
+
+    #! returns the error of a query by the sandboxed code, or "ok"
+    static string selectError(Program p, Datasource ds, string sql) {
+        try {
+            p.callFunction("do_select", ds, sql);
+            return "ok";
+        } catch (hash<ExceptionInfo> ex) {
+            return ex.err;
+        }
+    }
+
+    #! returns the server processes that are connected now
+    private list<int> serverPids() {
+        Datasource ds(dsh);
+        ds.setAutoCommit(True);
+        on_exit ds.close();
+        return map $1.toInt(), ds.select("select pid from pg_stat_activity where backend_type = 'client backend'").pid;
+    }
+
+    #! the query on the open connection ends it; the reconnect is refused and the connection is aborted
+    private assertRefused(Program p, Datasource ds, string err) {
+        int conns = proxy.getConnections();
+        int dropped = proxy.getDropped();
+        proxy.arm();
+        assertEq(err, OdbcReconnectSandboxTest::selectError(p, ds, DropQuery));
+        assertEq(dropped + 1, proxy.getDropped(), "the connection was ended");
+        # the driver did not connect again
+        assertEq(conns, proxy.getConnections(), "no reconnect");
+    }
+
+    testNetworkDenied() {
+        checkEnv();
+        SandboxManager sm = OdbcReconnectSandboxTest::restricting();
+        Program p = OdbcReconnectSandboxTest::sandboxed(sm);
+        int conns = proxy.getConnections();
+        Datasource ds = p.callFunction("open_ds", proxyDs(), True);
+        on_exit ds.close();
+        # the connection was made through the proxy
+        assertEq(conns + 1, proxy.getConnections());
+        OdbcReconnectSandboxTest::pid(p, ds);
+
+        # the policy is tightened while the connection is open
+        sm.addNetworkDeniedIPRange("127.0.0.1/32");
+        assertRefused(p, ds, "NETWORK-ACCESS-DENIED");
+
+        # the connection was aborted: the next use reopens it with Datasource::open(), whose check refuses it
+        assertEq("NETWORK-ACCESS-DENIED", OdbcReconnectSandboxTest::selectError(p, ds, "select 1 as x"));
+        assertEq(conns + 1, proxy.getConnections(), "no reopen");
+    }
+
+    testTransactionDenied() {
+        checkEnv();
+        SandboxManager sm = OdbcReconnectSandboxTest::restricting();
+        Program p = OdbcReconnectSandboxTest::sandboxed(sm);
+        int conns = proxy.getConnections();
+        Datasource ds = p.callFunction("open_ds", proxyDs(), False);
+        on_exit ds.close();
+        ds.beginTransaction();
+        OdbcReconnectSandboxTest::pid(p, ds);
+
+        sm.addNetworkDeniedIPRange("127.0.0.1/32");
+        int dropped = proxy.getDropped();
+        proxy.arm();
+        try {
+            p.callFunction("do_select", ds, DropQuery);
+            fail("the query on the lost connection succeeded");
+        } catch (hash<ExceptionInfo> ex) {
+            # the transaction is lost, and the reconnect is refused
+            assertEq("ODBC-TRANSACTION-ERROR", ex.err);
+            assertEq("NETWORK-ACCESS-DENIED", ex.next.err);
+        }
+        assertEq(dropped + 1, proxy.getDropped(), "the connection was ended");
+        assertEq(conns + 1, proxy.getConnections(), "no reconnect");
+        assertFalse(ds.currentThreadInTransaction(), "the transaction lock was released");
+        # the connection was aborted: the next use reopens it with Datasource::open(), whose check refuses it
+        assertEq("NETWORK-ACCESS-DENIED", OdbcReconnectSandboxTest::selectError(p, ds, "select 1 as x"));
+        assertEq(conns + 1, proxy.getConnections(), "no reopen");
+    }
+
+    testRawPolicyRevoked() {
+        checkEnv();
+        SandboxManager sm = OdbcReconnectSandboxTest::restricting();
+        Program p = OdbcReconnectSandboxTest::sandboxed(sm);
+        int conns = proxy.getConnections();
+        Datasource ds = p.callFunction("open_ds", proxyDs(), True);
+        on_exit ds.close();
+        OdbcReconnectSandboxTest::pid(p, ds);
+
+        # the code that chose the connection may no longer choose one
+        sm.setRawDatasourcePolicy(False);
+        assertRefused(p, ds, "DATASOURCE-ACCESS-DENIED");
+        assertEq("DATASOURCE-ACCESS-DENIED", OdbcReconnectSandboxTest::selectError(p, ds, "select 1 as x"));
+        assertEq(conns + 1, proxy.getConnections(), "no reopen");
+
+        # the connection was aborted, not left open: once the policy allows it again, the next use reopens it
+        sm.setRawDatasourcePolicy(True);
+        OdbcReconnectSandboxTest::pid(p, ds);
+        assertEq(conns + 2, proxy.getConnections(), "reopened");
+    }
+
+    testAllowed() {
+        checkEnv();
+        SandboxManager sm = OdbcReconnectSandboxTest::restricting();
+        Program p = OdbcReconnectSandboxTest::sandboxed(sm);
+        int conns = proxy.getConnections();
+        Datasource ds = p.callFunction("open_ds", proxyDs(), True);
+        on_exit ds.close();
+        int old_pid = OdbcReconnectSandboxTest::pid(p, ds);
+
+        int dropped = proxy.getDropped();
+        proxy.arm();
+        # the query is executed again on the new connection
+        int new_pid = OdbcReconnectSandboxTest::pid(p, ds, DropQuery);
+        assertEq(dropped + 1, proxy.getDropped(), "the connection was ended");
+        assertEq(conns + 2, proxy.getConnections(), "the driver reconnected");
+        assertNeq(old_pid, new_pid, "a new server session");
+        # the new connection can be used
+        assertEq(new_pid, OdbcReconnectSandboxTest::pid(p, ds));
+        assertTrue(inlist(new_pid, serverPids()), "the new session is connected");
+    }
+
+    testUnrestricted() {
+        checkEnv();
+        int conns = proxy.getConnections();
+        Datasource ds(proxyDs());
+        ds.setAutoCommit(True);
+        on_exit ds.close();
+        int old_pid = ds.select("select pg_backend_pid() as pid").pid[0];
+        assertEq(conns + 1, proxy.getConnections());
+
+        int dropped = proxy.getDropped();
+        proxy.arm();
+        int new_pid = ds.select(DropQuery).pid[0];
+        assertEq(dropped + 1, proxy.getDropped(), "the connection was ended");
+        assertEq(conns + 2, proxy.getConnections(), "the driver reconnected");
+        assertNeq(old_pid, new_pid, "a new server session");
+        assertEq(new_pid, ds.select("select pg_backend_pid() as pid").pid[0], "the new connection can be used");
+    }
+}
