@@ -1248,6 +1248,19 @@ int ODBCStatement::execIntern(const char* str, SQLINTEGER textLen, ExceptionSink
             // Disconnect first.
             conn->disconnect();
 
+#ifdef QORE_HAS_DBI_CHECK_RECONNECT
+            // the reconnect is decided as an open of the connection is, with the sandbox policies in force now
+            // (qore#8669): a refused reconnect does not connect, and the connection is aborted, so that the next use
+            // reopens it with Datasource::open(), which checks it again
+            if (qore_dbi_check_reconnect(conn->getDatasource(), xsink)) {
+                // Free state completely.
+                reset(xsink);
+                // closes any open statements and then the datasource, which frees the connection handle
+                conn->getDatasource()->connectionAborted(xsink);
+                return -1;
+            }
+#endif
+
             // Then try to reconnect.
             if (conn->connect(xsink)) {
                 // Free state completely.
