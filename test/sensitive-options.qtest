@@ -43,9 +43,10 @@ class SensitiveOptionsTest inherits QUnit::Test {
 
     maskedOptions() {
 %ifdef QORE_HAVE_DBI_SENSITIVE_OPTIONS
-        # a value that is shown is given as a string; "connection-timeout" is registered as not sensitive, but its
-        # name has "conn", which can name a connection string, so Qore's name rule masks its value
-        assertEq({"conn": "****", "login-timeout": "5", "connection-timeout": "****"},
+        # a value that is shown is given as a string; "connection-timeout" is registered as not sensitive, and Qore's
+        # name rule does not mask it: a "connection" word followed by "timeout" names a setting of a connection, not a
+        # connection string (qore#8811)
+        assertEq({"conn": "****", "login-timeout": "5", "connection-timeout": "5"},
             mask_datasource_options("odbc", {"conn": "DSN=x;UID=u;PWD=" + Secret, "login-timeout": 5,
                 "connection-timeout": 5}));
         assertFalse(dbi_get_driver_options("odbc"){"connection-timeout"}.sensitive);
