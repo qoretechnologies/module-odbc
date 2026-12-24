@@ -19,6 +19,10 @@ class OdbcAutocommitTest inherits QUnit::Test {
         addTestCase("close reports uncommitted changes", \uncommitted());
         addTestCase("close reports a pending prepared write in autocommit mode", \statementClose());
         addTestCase("pool array binding respects rollback and commit", \poolArray());
+        foreach string action in ("duplicate", "read", "write") {
+            addTestCase("pending statement followed by " + action, \mixed(), (action,));
+        }
+        addTestCase("a failed array leaves no committed prefix", \failedArray());
         set_return_value(main());
     }
 
@@ -93,6 +97,43 @@ class OdbcAutocommitTest inherits QUnit::Test {
         stmt.exec();
         stmt.rollback();
         assertEq(1, rows(file));
+    }
+
+    mixed(string action) {
+        TmpDir tmp();
+        string file = tmp.path + "/test.db";
+        Datasource ds = setupTable(file);
+        ds.setAutoCommit(True);
+        SQLStatement stmt(ds);
+        on_error stmt.rollback();
+        stmt.prepare("insert into items values (1)");
+        stmt.exec();
+        stmt.close();
+        assertEq(0, rows(file));
+        if (action == "duplicate") {
+            assertThrows("ODBC-EXEC-ERROR", sub () { ds.exec("insert into items values (1)"); });
+        } else if (action == "read") {
+            assertEq(1, int(ds.selectRow("select count(*) as n from items").n));
+        } else {
+            ds.execRaw("insert into items values (2)");
+        }
+        assertTrue(ds.inTransaction());
+        assertEq(0, rows(file));
+        assertEq(action == "write" ? 2 : 1, int(ds.selectRow("select count(*) as n from items").n));
+        stmt.rollback();
+        assertEq(0, rows(file));
+    }
+
+    failedArray() {
+        TmpDir tmp();
+        string file = tmp.path + "/test.db";
+        Datasource ds = setupTable(file);
+        ds.setAutoCommit(True);
+        assertThrows("ODBC-EXEC-ERROR", sub () { ds.exec("insert into items values (%v)", (1, 1)); });
+        assertEq(0, rows(file));
+        ds.exec("insert into items values (3)");
+        assertEq(1, rows(file));
+        assertEq(3, int(ds.selectRow("select id from items").id));
     }
 
     statementClose() {
