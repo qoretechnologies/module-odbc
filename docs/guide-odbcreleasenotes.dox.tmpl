@@ -6,8 +6,10 @@
 
     @section odbcv2_1_0 odbc Driver Version 2.1.0
 
-    - In autocommit mode, @ref Qore::SQL::Datasource::exec() "Datasource::exec()" now commits its writes before
-      returning, so closing the connection no longer silently loses them (see @ref odbc_autocommit, qore#10020).
+    - With Qore 3.0 or later in autocommit mode, a successful standalone call to
+      @ref Qore::SQL::Datasource::exec() "Datasource::exec()" commits its writes and a failed one rolls back
+      even the rows already written by an array operation. An existing transaction remains under its owner's
+      control (see @ref odbc_autocommit, qore#10020 and qore#10023).
 
     @section odbcv2_0_0 odbc Driver Version 2.0.0
     @subsection odbcv2_overview Overview
