@@ -42,4 +42,11 @@
     and \c buffer<float64> values. Safe \c SQL_NUMERIC and \c SQL_DECIMAL
     columns with precision up to 38 are returned as \c buffer<decimal128> when
     numeric results are not configured as strings.
+
+    @section odbc_autocommit Autocommit
+
+    The driver keeps ODBC automatic commits disabled. With autocommit enabled on a Datasource, Qore calls the
+    driver's commit method after each Datasource execution. A prepared SQLStatement holds its transaction
+    until the caller calls SQLStatement::commit() or SQLStatement::rollback(). Closing the statement alone
+    leaves the transaction open.
 */

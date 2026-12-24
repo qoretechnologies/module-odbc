@@ -1,0 +1,156 @@
+#!/usr/bin/env qore
+# test-platform: macos - ODBC transaction boundaries across SQLite file connections
+# Copyright (C) 2026 Qore Technologies, s.r.o.
+# SPDX-License-Identifier: MIT
+
+%modern
+%prepend-module-path "${SCRIPT_DIR}/../build"
+%requires QUnit
+%requires FsUtil
+%requires odbc
+%exec-class OdbcAutocommitTest
+
+class OdbcAutocommitTest inherits QUnit::Test {
+    constructor() : Test("OdbcAutocommitTest", "1.0", \ARGV) {
+        addTestCase("autocommit publishes each successful write", \writes());
+        addTestCase("a failed write leaves the previous write committed", \failure());
+        addTestCase("a prepared statement holds its transaction until commit", \statement());
+        addTestCase("explicit commit and rollback", \explicitTransaction());
+        addTestCase("close reports uncommitted changes", \uncommitted());
+        addTestCase("close reports a pending prepared write in autocommit mode", \statementClose());
+        addTestCase("pool array binding respects rollback and commit", \poolArray());
+        set_return_value(main());
+    }
+
+    private hash<auto> options(string f) {
+        return {"type": "odbc", "user": "", "pass": "", "db": "", "options": {"conn": "Driver=SQLite3;Database=" + f}};
+    }
+
+    private Datasource connection(string file) {
+        return new Datasource(options(file));
+    }
+
+    private Datasource setupTable(string file) {
+        Datasource ds = connection(file);
+        try {
+            ds.open();
+        } catch (hash<ExceptionInfo> ex) {
+            if (ex.err == "ODBC-CONNECTION-ERROR" && ex.desc =~ /IM002|Can't open lib/i) {
+                testSkip("requires the SQLite3 ODBC driver");
+            }
+            rethrow;
+        }
+        ds.exec("create table items (id integer primary key)");
+        ds.commit();
+        return ds;
+    }
+
+    private int rows(string file) {
+        Datasource other = connection(file);
+        on_exit other.rollback();
+        return int(other.selectRow("select count(*) as n from items").n);
+    }
+
+    writes() {
+        TmpDir tmp();
+        string file = tmp.path + "/test.db";
+        Datasource ds = setupTable(file);
+        ds.setAutoCommit(True);
+        ds.exec("insert into items values (1)");
+        assertFalse(ds.inTransaction());
+        assertEq(1, rows(file));
+        ds.execRaw("insert into items values (2)");
+        assertEq(2, rows(file));
+        ds.close();
+        assertEq(2, rows(file));
+    }
+
+    failure() {
+        TmpDir tmp();
+        string file = tmp.path + "/test.db";
+        Datasource ds = setupTable(file);
+        ds.setAutoCommit(True);
+        ds.exec("insert into items values (1)");
+        assertThrows("ODBC-EXEC-ERROR", sub () { ds.exec("insert into items values (1)"); });
+        ds.close();
+        assertEq(1, rows(file));
+    }
+
+    statement() {
+        TmpDir tmp();
+        string file = tmp.path + "/test.db";
+        Datasource ds = setupTable(file);
+        ds.setAutoCommit(True);
+        SQLStatement stmt(ds);
+        on_error stmt.rollback();
+        stmt.prepare("insert into items values (1)");
+        stmt.exec();
+        assertTrue(ds.inTransaction());
+        assertEq(0, rows(file));
+        stmt.commit();
+        assertEq(1, rows(file));
+        stmt.prepare("insert into items values (2)");
+        stmt.exec();
+        stmt.rollback();
+        assertEq(1, rows(file));
+    }
+
+    statementClose() {
+        TmpDir tmp();
+        string file = tmp.path + "/test.db";
+        Datasource ds = setupTable(file);
+        ds.setAutoCommit(True);
+        SQLStatement stmt(ds);
+        stmt.prepare("insert into items values (1)");
+        stmt.exec();
+        stmt.close();
+        assertThrows("DATASOURCE-TRANSACTION-EXCEPTION", \ds.close());
+        assertEq(0, rows(file));
+    }
+
+    poolArray() {
+        TmpDir tmp();
+        string file = tmp.path + "/test.db";
+        setupTable(file).close();
+        DatasourcePool pool(options(file));
+        foreach bool commit in ((False, True)) {
+            SQLStatement stmt(pool);
+            on_error stmt.rollback();
+            stmt.prepare("insert into items values (%v)");
+            stmt.bindArgs(((1, 2),));
+            stmt.exec();
+            assertTrue(pool.inTransaction());
+            if (commit) {
+                stmt.commit();
+            } else {
+                stmt.rollback();
+            }
+            assertEq(commit ? 2 : 0, rows(file));
+        }
+    }
+
+    explicitTransaction() {
+        TmpDir tmp();
+        string file = tmp.path + "/test.db";
+        Datasource ds = setupTable(file);
+        on_error ds.rollback();
+        ds.beginTransaction();
+        assertTrue(ds.inTransaction());
+        ds.exec("insert into items values (1)");
+        ds.rollback();
+        assertEq(0, rows(file));
+        ds.beginTransaction();
+        ds.exec("insert into items values (2)");
+        ds.commit();
+        assertEq(1, rows(file));
+    }
+
+    uncommitted() {
+        TmpDir tmp();
+        string file = tmp.path + "/test.db";
+        Datasource ds = setupTable(file);
+        ds.exec("insert into items values (1)");
+        assertThrows("DATASOURCE-TRANSACTION-EXCEPTION", \ds.close());
+        assertEq(0, rows(file));
+    }
+}
