@@ -23,6 +23,7 @@ class IntLimitsTest inherits QUnit::Test {
 
         #! the integer types with their lowest and highest values
         const Types = {
+            "ODBCT_SLONG": (ODBCT_SLONG, -2147483648, 2147483647),
             "ODBCT_ULONG": (ODBCT_ULONG, 0, 4294967295),
             "ODBCT_SSHORT": (ODBCT_SSHORT, -32768, 32767),
             "ODBCT_USHORT": (ODBCT_USHORT, 0, 65535),

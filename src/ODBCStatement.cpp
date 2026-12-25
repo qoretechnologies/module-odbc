@@ -30,6 +30,7 @@
 
 #include <cctype>
 #include <climits>
+#include <cstdint>
 
 #if defined(QDBI_METHOD_SELECT_COLUMNAR) || defined(QDBI_METHOD_STMT_FETCH_COLUMNAR)
 #include <qore/QoreBufferNode.h>
@@ -2574,8 +2575,8 @@ int ODBCStatement::bindTypeSLong(int column, QoreValue arg, SQLRETURN& ret, Exce
         return -1;
     }
     int64 n = arg.getAsBigInt();
-    if (n < static_cast<int64>(LONG_MIN) || n > static_cast<int64>(LONG_MAX)) {
-        return raiseRangeError(xsink, "ODBCT_SLONG", n, LONG_MIN, LONG_MAX);
+    if (n < static_cast<int64>(INT32_MIN) || n > static_cast<int64>(INT32_MAX)) {
+        return raiseRangeError(xsink, "ODBCT_SLONG", n, INT32_MIN, INT32_MAX);
     }
 
     int32_t* ival = paramHolder.addInt32(static_cast<int32_t>(n));
@@ -3001,15 +3002,15 @@ int ODBCStatement::bindTypeSLongArray(int column, QoreValue arg, SQLRETURN& ret,
         }
         for (size_t i = 0; i < arraySize; i++) {
             int64 n = lst->retrieveEntry(i).getAsBigInt();
-            if (n < static_cast<int64>(LONG_MIN) || n > static_cast<int64>(LONG_MAX)) {
-                return raiseRangeError(xsink, "ODBCT_SLONG", n, LONG_MIN, LONG_MAX);
+            if (n < static_cast<int64>(INT32_MIN) || n > static_cast<int64>(INT32_MAX)) {
+                return raiseRangeError(xsink, "ODBCT_SLONG", n, INT32_MIN, INT32_MAX);
             }
             array[i] = static_cast<int32_t>(n);
         }
     } else if (argtype == NT_INT) {
         int64 n = arg.getAsBigInt();
-        if (n < static_cast<int64>(LONG_MIN) || n > static_cast<int64>(LONG_MAX)) {
-            return raiseRangeError(xsink, "ODBCT_SLONG", n, LONG_MIN, LONG_MAX);
+        if (n < static_cast<int64>(INT32_MIN) || n > static_cast<int64>(INT32_MAX)) {
+            return raiseRangeError(xsink, "ODBCT_SLONG", n, INT32_MIN, INT32_MAX);
         }
 
         for (size_t i = 0; i < arraySize; i++)
