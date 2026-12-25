@@ -53,6 +53,14 @@ public:
     //! the destinations of one (see ODBCConnectTargets.h)
     DLLLOCAL static int prepareConnectionString(Datasource* ds, QoreString& conn_str, ExceptionSink* xsink);
 
+    //! Refuses a connection string that is longer than SQLDriverConnect() can take.
+    /** @param conn_str the connection string
+        @param xsink exception sink; the description has the length and the limit, never the text
+
+        @return 0 for OK, -1 if an exception was raised
+     */
+    DLLLOCAL static int checkConnectionStringLength(const QoreString& conn_str, ExceptionSink* xsink);
+
     //! Constructor.
     /** @param d Qore datasource
         @param xsink exception sink

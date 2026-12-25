@@ -4,6 +4,11 @@
 
     @tableofcontents
 
+    @section odbcv2_1_2 odbc Driver Version 2.1.2
+
+    - a connection string of more than 32767 bytes, the most that the ODBC API can take, is refused with
+      \c ODBC-CONNECTION-STRING-ERROR; before, the driver manager got another length than the string has
+
     @section odbcv2_1_1 odbc Driver Version 2.1.1
 
     - SQL text with characters of more than one byte reached the database without its last bytes, so that a statement

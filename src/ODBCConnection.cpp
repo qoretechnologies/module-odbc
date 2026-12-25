@@ -188,7 +188,11 @@ int ODBCConnection::connect(ExceptionSink* xsink) {
             cs = &pinned;
         }
 #endif
-        ret = SQLDriverConnectA(dbc, 0, (SQLCHAR*)cs->c_str(), cs->strlen(), 0, 0, 0, SQL_DRIVER_NOPROMPT);
+        if (checkConnectionStringLength(*cs, xsink)) {
+            return -1;
+        }
+        ret = SQLDriverConnectA(dbc, 0, (SQLCHAR*)cs->c_str(), static_cast<SQLSMALLINT>(cs->size()), 0, 0, 0,
+            SQL_DRIVER_NOPROMPT);
     }
     // Preserve cancellation even when the native driver cannot cancel connection establishment.
     connected = SQL_SUCCEEDED(ret);
@@ -789,6 +793,15 @@ static void append_value(QoreString& connStr, const char* key, const std::string
     connStr.concat(';');
 }
 
+int ODBCConnection::checkConnectionStringLength(const QoreString& conn_str, ExceptionSink* xsink) {
+    if (odbc_connstr::length_fits<SQLSMALLINT>(conn_str.size())) {
+        return 0;
+    }
+    xsink->raiseException("ODBC-CONNECTION-STRING-ERROR", "the ODBC connection string has " QLLD " bytes; the limit is "
+        "%d", static_cast<int64>(conn_str.size()), static_cast<int>(std::numeric_limits<SQLSMALLINT>::max()));
+    return -1;
+}
+
 int ODBCConnection::prepareConnectionString(Datasource* ds, QoreString& connStr, ExceptionSink* xsink) {
     {
         const std::string& db = ds->getDBNameStr();
@@ -899,7 +912,7 @@ int ODBCConnection::prepareConnectionString(Datasource* ds, QoreString& connStr,
         } //  switch
     } // while
 
-    return 0;
+    return checkConnectionStringLength(connStr, xsink);
 }
 
 void ODBCConnection::getVersions() {

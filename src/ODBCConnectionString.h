@@ -42,6 +42,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstring>
+#include <limits>
 #include <string>
 #include <utility>
 #include <vector>
@@ -67,6 +68,15 @@ static inline std::string trim(const std::string& s) {
         return std::string();
     }
     return s.substr(b, s.find_last_not_of(" \t") - b + 1);
+}
+
+//! returns true if a parameter of type \a T can take the length of a text in bytes
+/** An ODBC function with a shorter or signed length would otherwise get another length than the text has, and the
+    driver would read another text
+*/
+template <typename T>
+static constexpr bool length_fits(size_t len) {
+    return len <= static_cast<size_t>(std::numeric_limits<T>::max());
 }
 
 //! returns the value in braces, with any '}' doubled
