@@ -4890,9 +4890,10 @@ QoreValue ODBCStatement::getColumnValueIntern(int column, ODBCResultColumn& rcol
             if (SQL_SUCCEEDED(ret) && (indicator != SQL_NULL_DATA)) {
                 SimpleRefHolder<QoreStringNode> s(new QoreStringNode);
                 if (*s) {
-                    s->sprintf("%x-%x-%x-%x-", val.Data1, val.Data2, val.Data3, val.Data4[0], val.Data4[1]);
-                    s->sprintf("%x%x%x%x%x%x", val.Data4[2], val.Data4[3], val.Data4[4], val.Data4[5], val.Data4[6],
-                        val.Data4[7]);
+                    s->sprintf("%08x-%04x-%04x-%02x%02x-", static_cast<unsigned>(val.Data1), val.Data2, val.Data3,
+                        val.Data4[0], val.Data4[1]);
+                    s->sprintf("%02x%02x%02x%02x%02x%02x", val.Data4[2], val.Data4[3], val.Data4[4], val.Data4[5],
+                        val.Data4[6], val.Data4[7]);
                 }
                 return s.release();
             }

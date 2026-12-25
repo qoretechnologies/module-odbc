@@ -9,6 +9,9 @@
     - SQL text with characters of more than one byte reached the database without its last bytes, so that a statement
       failed or, when the shorter text was valid as well, had another meaning; the driver now gets its whole length
       (<a href="https://github.com/qoretechnologies/qore/issues/10116">issue 10116</a>)
+    - a \c SQL_GUID column was returned without one of its bytes and without the zeros at the start of its parts, so that
+      different GUIDs could give the same text; the text now has all 36 characters
+      (<a href="https://github.com/qoretechnologies/qore/issues/10119">issue 10119</a>)
 
     @section odbcv2_1_0 odbc Driver Version 2.1.0
 
