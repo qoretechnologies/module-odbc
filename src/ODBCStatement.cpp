@@ -1109,9 +1109,22 @@ int ODBCStatement::exec(const QoreString* qstr, const QoreListNode* args, Except
         }
     }
 
-    // the driver takes the length in bytes, not in characters
-    SQLINTEGER textLen = static_cast<SQLINTEGER>(str->strlen());
+    SQLINTEGER textLen;
+    if (getTextLength(**str, textLen, xsink)) {
+        return -1;
+    }
     return execIntern(str->c_str(), textLen, xsink);
+}
+
+int ODBCStatement::getTextLength(const QoreString& str, SQLINTEGER& len, ExceptionSink* xsink) {
+    size_t size = str.strlen();
+    if (size > static_cast<size_t>(INT32_MAX)) {
+        xsink->raiseException("ODBC-STATEMENT-LENGTH-ERROR", "the SQL text has " QLLD " bytes; the ODBC driver takes "
+            "at most " QLLD, static_cast<int64>(size), static_cast<int64>(INT32_MAX));
+        return -1;
+    }
+    len = static_cast<SQLINTEGER>(size);
+    return 0;
 }
 
 int ODBCStatement::exec(const QoreString* qstr, ExceptionSink* xsink) {
@@ -1123,8 +1136,10 @@ int ODBCStatement::exec(const QoreString* qstr, ExceptionSink* xsink) {
         return -1;
     }
 
-    // the driver takes the length in bytes, not in characters
-    SQLINTEGER textLen = static_cast<SQLINTEGER>(str->strlen());
+    SQLINTEGER textLen;
+    if (getTextLength(**str, textLen, xsink)) {
+        return -1;
+    }
     return execIntern(str->c_str(), textLen, xsink);
 }
 

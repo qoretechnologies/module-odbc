@@ -211,6 +211,15 @@ public:
     DLLLOCAL const QoreEncoding* getQoreEncoding() const;
 
 protected:
+    //! Gets the length of a SQL text as the ODBC driver takes it: in bytes, not in characters.
+    /** @param str the SQL text in the encoding of the connection
+        @param len the length, set only when the text is not too long
+        @param xsink exception sink
+
+        @return 0 for OK, -1 for error (the text is longer than the driver can take)
+     */
+    DLLLOCAL static int getTextLength(const QoreString& str, SQLINTEGER& len, ExceptionSink* xsink);
+
     //! ODBC statement handle.
     SQLHSTMT stmt = SQL_NULL_HSTMT;
 

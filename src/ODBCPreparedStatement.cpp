@@ -68,8 +68,10 @@ int ODBCPreparedStatement::prepare(const QoreString& qstr, const QoreListNode* a
         bindArgs = args->listRefSelf();
     }
 
-    // the driver takes the length in bytes, not in characters
-    SQLINTEGER textLen = static_cast<SQLINTEGER>(str->strlen());
+    SQLINTEGER textLen;
+    if (getTextLength(**str, textLen, xsink)) {
+        return -1;
+    }
     SQLRETURN ret = SQLPrepareA(stmt, reinterpret_cast<SQLCHAR*>(const_cast<char*>(str->c_str())), textLen);
     if (!SQL_SUCCEEDED(ret)) { // error
         handleStmtError("ODBC-PREPARE-ERROR", "error occured when preparing the SQL statement", xsink);
