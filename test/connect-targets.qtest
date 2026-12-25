@@ -101,6 +101,21 @@ Driver = /nonexistent/libsqlite3odbc.so
 
 [Other]
 Driver = /nonexistent/libotherodbc.so
+
+[PostgreSQL 64]
+Driver = /nonexistent/libotherodbc.so
+Driver64 = /nonexistent/psqlodbcw.so
+
+[Other 64]
+Driver = /nonexistent/psqlodbcw.so
+Driver64 = /nonexistent/libotherodbc.so
+
+[Only 64]
+Driver64 = /nonexistent/psqlodbcw.so
+
+[Empty 64]
+Driver = /nonexistent/psqlodbcw.so
+Driver64 =
 ";
 
 public class ConnectTargetsTest inherits QUnit::Test {
@@ -123,6 +138,8 @@ public class ConnectTargetsTest inherits QUnit::Test {
         addTestCase("refused keys", \refusedKeys());
         addTestCase("the files that a DSN names", \dsnFiles());
         addTestCase("ambiguous connection strings", \ambiguous());
+        addTestCase("the destination of a DSN", \dsnTarget());
+        addTestCase("the driver of a 64-bit system", \driver64());
         addTestCase("repeated values", \repeated());
         addTestCase("a sandboxed connection to the database", \database());
         set_return_value(main());
@@ -139,6 +156,23 @@ Port = 5432
 
 [pg_allowed]
 Driver = PostgreSQL
+Servername = %s
+Port = 1
+
+[pg_no_port]
+Driver = PostgreSQL
+Server = %s
+
+[pg_no_server]
+Driver = PostgreSQL
+Port = 1
+
+[maria_no_port]
+Driver = MariaDB
+SERVER = %s
+
+[pg_64]
+Driver = PostgreSQL 64
 Servername = %s
 Port = 1
 
@@ -163,7 +197,7 @@ Driver = MySQL
 SERVER = %s
 PORT = 1
 SSL-CA = /nonexistent/ca.pem
-", Denied, Allowed, Denied, Allowed, Allowed, Allowed));
+", Denied, Allowed, Allowed, Allowed, Allowed, Denied, Allowed, Allowed, Allowed));
         user_ini = tmp.path + "/user.ini";
         writeFile(user_ini, sprintf("[both]
 Driver = PostgreSQL
@@ -217,13 +251,13 @@ Servername = %s
         list<hash<auto>> r = run((
             {"db": "pg_denied"},
             {"db": "pg_allowed"},
-            {"db": "DSN=pg_denied;Servername=" + Allowed + ";Port=1"},
+            {"db": "DSN=pg_denied;Servername=" + Denied + ";Port=5432"},
             {"db": "both"},
             {"db": "user_only"},
         ));
         assertDenied(r[0], "system DSN");
         assertAllowed(r[1], "system DSN, allowed");
-        assertAllowed(r[2], "the connection string wins over the DSN");
+        assertDenied(r[2], "the values of the DSN again");
         assertAllowed(r[3], "a user DSN is used before a system DSN of the same name");
         assertDenied(r[4], "user DSN");
     }
@@ -330,6 +364,80 @@ Servername = %s
         }
         # no value of the connection is shown
         map assertEq(-1, (r[$1].desc ?? "").find("other.example"), "no value in message " + $1), (1, 2, 3);
+    }
+
+    #! a connection string with a DSN cannot change where the DSN connects: the DSN can have a login for that server
+    dsnTarget() {
+        hash<string, string> refused = {
+            # the policy allows both, only the DSN decides
+            "DSN=pg_allowed;Servername=127.0.0.2": "SERVERNAME",
+            "DSN=pg_allowed;Server=127.0.0.2": "SERVER",
+            "DSN=pg_allowed;Server=127.0.0.2;Port=1": "SERVER",
+            "Server=127.0.0.2;DSN=pg_allowed": "SERVER",
+            "DSN=pg_allowed;Servername=": "SERVERNAME",
+            "DSN=pg_allowed;Port=2": "PORT",
+            "DSN=pg_allowed;port=5432": "PORT",
+            "DSN=pg_allowed;Port=": "PORT",
+            "DSN=pg_denied;Servername=127.0.0.1;Port=1": "SERVERNAME",
+            "DSN=pg_no_port;Port=1": "PORT",
+            "DSN=pg_no_port;Port=x": "PORT",
+            "DSN=pg_no_server;Server=127.0.0.1": "SERVER",
+            "DSN=files_MariaDB;SERVERNAME=127.0.0.2": "SERVERNAME",
+            "DSN=files_MariaDB;PORT=2": "PORT",
+            "DSN=maria_no_port;PORT=5432": "PORT",
+            "DSN=files_MySQL;SERVER=127.0.0.2": "SERVER",
+            "DSN=files_MySQL;PORT=2": "PORT",
+        };
+        list<hash<auto>> conns = ();
+        foreach string db in (keys refused) {
+            push conns, {"db": db};
+        }
+        list<hash<auto>> r = run(conns);
+        assertEq(refused.size(), r.size());
+        foreach hash<auto> i in (refused.pairIterator()) {
+            assertRefused(r[$#], sprintf("the key '%s' of the connection string gives another destination", i.value),
+                i.key);
+            assertEq(-1, (r[$#].desc ?? "").find("127.0.0"), i.key + ": no value in the message");
+        }
+        # the same values, also with another name of the key or the default port, and other keys
+        list<string> accepted = (
+            "DSN=pg_allowed;Servername=127.0.0.1;Port=1",
+            "DSN=pg_allowed;Server=127.0.0.1",
+            "Port=1;DSN=pg_allowed",
+            "DSN=pg_allowed;Database=other;UID=other;PWD=other",
+            "DSN=pg_no_port;Port=5432",
+            "DSN=pg_no_port",
+            "DSN=files_MariaDB;SERVERNAME=127.0.0.1;PORT=1",
+            "DSN=maria_no_port;PORT=3306",
+            "DSN=files_MySQL;SERVER=127.0.0.1;PORT=1;DATABASE=other",
+        );
+        conns = ();
+        foreach string db in (accepted) {
+            push conns, {"db": db};
+        }
+        r = run(conns);
+        assertEq(accepted.size(), r.size());
+        map assertAllowed(r[$#], $1), accepted;
+    }
+
+    #! the driver manager of a 64-bit system reads "Driver64" before "Driver" in odbcinst.ini
+    driver64() {
+        if (PlatformCPU !~ /64|s390x/) {
+            testSkip("not a 64-bit system");
+        }
+        string rest = sprintf(";Servername=%s;Port=1", Allowed);
+        list<hash<auto>> r = run((
+            {"db": "DRIVER={PostgreSQL 64}" + rest},
+            {"db": "DRIVER={Other 64}" + rest},
+            {"db": "DRIVER={Only 64}" + rest},
+            {"db": "DRIVER={Empty 64}" + rest},
+            {"db": "DSN=pg_64"},
+        ));
+        assertAllowed(r[0], "both entries");
+        assertRefused(r[1], "'Other 64'", "both entries, the 64-bit driver is not known");
+        assertAllowed(r[2], "only the 64-bit driver");
+        assertAllowed(r[3], "an empty entry");
+        assertAllowed(r[4], "the driver of a DSN");
     }
 
     #! the same value twice has only one meaning; the login of the datasource wins over the one in the string

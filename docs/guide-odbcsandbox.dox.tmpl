@@ -21,7 +21,8 @@
     @section odbc_sandbox_drivers Drivers
 
     The driver is the \c DRIVER of the connection string, which must be a driver name from \c odbcinst.ini, or the one
-    of its DSN, which can also be the path of its library.  It is recognized by the name of the library.
+    of its DSN, which can also be the path of its library.  It is recognized by the name of the library: the
+    \c Driver64 entry of \c odbcinst.ini before the \c Driver entry on 64-bit systems, as the driver manager reads them.
 
     |!Driver|!Destination|!Connection to the checked address
     |PostgreSQL (psqlODBC)|\c Servername or \c Server, \c Port (default 5432)|<tt>pqopt={hostaddr=...}</tt>; the host name is kept for TLS
@@ -37,6 +38,8 @@
     - a key can be given more than once only with the same value; this also applies to different names of one key, such
       as \c Server and \c Servername.  Only the user name and password can differ: those of the datasource are used
       before those of the connection string
+    - a connection string that names a DSN uses the server and the port of the DSN, as the DSN can have a login for that
+      server; it can give them only with the same values (the port of a DSN without one is the default port)
     - only keys that are known for the driver are accepted: those of psqlODBC 17, MariaDB Connector/ODBC 3.2 and MySQL
       Connector/ODBC 8.4 and 9.5 for data types, SQL, timeouts, character sets, cursors and TLS
     - keys that name a file, a directory or a library, or that make the driver write a log file or send a local file to

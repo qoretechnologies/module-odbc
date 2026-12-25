@@ -313,7 +313,15 @@ static inline const DriverKey* find_driver_key(DriverKind kind, const std::strin
 static inline bool get_driver(const std::string& driver, DriverKind& kind, std::string& err) {
     std::string path = driver;
     if (driver.find('/') == std::string::npos) {
-        path = profile_value(driver, "Driver", "odbcinst.ini");
+        // the order of the driver manager: a 64-bit one uses "Driver64" before "Driver"
+        if (sizeof(long) == 8) {
+            path = profile_value(driver, "Driver64", "odbcinst.ini");
+        } else {
+            path.clear();
+        }
+        if (path.empty()) {
+            path = profile_value(driver, "Driver", "odbcinst.ini");
+        }
         if (path.empty()) {
             err = "the ODBC driver '" + driver + "' is not defined in odbcinst.ini";
             return false;
@@ -424,7 +432,7 @@ public:
         each_dsn_key(dsn, [this, &ok, &err](const std::string& key, const std::string& value) {
             ok = ok && add(key, value, false, true, err);
         });
-        return ok;
+        return ok && (dsn.empty() || checkDsnTarget(err));
     }
 
     //! determines the destination; returns false with err set if it cannot be determined
@@ -501,7 +509,8 @@ private:
         std::string option;
         std::string value;
         bool braced;
-        bool dsn;
+        bool dsn;           //!< the value is the one of the DSN
+        bool same = false;  //!< the DSN has the same value as the connection string
     };
 
     std::vector<Entry> entries;
@@ -526,6 +535,34 @@ private:
     bool isOn(const char* option) const {
         std::string v = trim(get(option));
         return !v.empty() && v != "0";
+    }
+
+    //! returns true if the option is a part of the destination
+    static bool isTarget(const std::string& option) {
+        return option == "SERVER" || option == "SERVERNAME" || option == "PORT";
+    }
+
+    //! a connection string with a DSN cannot name another server than the DSN: it would get the login of the DSN
+    static bool raiseOtherTarget(const std::string& key, std::string& err) {
+        err = "the key '" + key + "' of the connection string gives another destination than the DSN: the server and "
+            "the port of a connection with a DSN are those of the DSN";
+        return false;
+    }
+
+    //! checks the server and the port of the connection string that the DSN does not have
+    bool checkDsnTarget(std::string& err) const {
+        for (const Entry& e : entries) {
+            if (e.dsn || e.same || !isTarget(e.option)) {
+                continue;
+            }
+            // without a port in the DSN, the default port of the driver is the one of the DSN
+            int port;
+            int dflt = kind == DK_POSTGRESQL ? 5432 : 3306;
+            if (e.option != "PORT" || !parse_port(e.value, dflt, port, err) || port != dflt) {
+                return raiseOtherTarget(e.name, err);
+            }
+        }
+        return true;
     }
 
     static bool raiseRepeated(const std::string& key, std::string& err) {
@@ -588,6 +625,12 @@ private:
             }
             // a value of the connection string is used before the one of the DSN
             if (dsn && !e.dsn) {
+                if (isTarget(e.option)) {
+                    if (e.value != value) {
+                        return raiseOtherTarget(e.name, err);
+                    }
+                    e.same = true;
+                }
                 return true;
             }
             // the login of the datasource is written after the connection string that it has as its database name
