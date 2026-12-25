@@ -1101,7 +1101,8 @@ int ODBCStatement::exec(const QoreString* qstr, const QoreListNode* args, Except
         }
     }
 
-    SQLINTEGER textLen = str->length();
+    // the driver takes the length in bytes, not in characters
+    SQLINTEGER textLen = static_cast<SQLINTEGER>(str->strlen());
     return execIntern(str->c_str(), textLen, xsink);
 }
 
@@ -1114,7 +1115,8 @@ int ODBCStatement::exec(const QoreString* qstr, ExceptionSink* xsink) {
         return -1;
     }
 
-    SQLINTEGER textLen = str->length();
+    // the driver takes the length in bytes, not in characters
+    SQLINTEGER textLen = static_cast<SQLINTEGER>(str->strlen());
     return execIntern(str->c_str(), textLen, xsink);
 }
 
