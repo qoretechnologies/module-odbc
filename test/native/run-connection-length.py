@@ -7,6 +7,8 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+from ci_redact import redact, redacted_repr
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -28,11 +30,11 @@ def main():
         result = subprocess.run(command, env=dict(os.environ, LD_PRELOAD=str(library), ODBCSYSINI=temp),
                                 capture_output=True, text=True, errors='replace', timeout=240)
         if result.returncode:
-            raise AssertionError(result.stdout + result.stderr)
+            raise AssertionError(redact(result.stdout + result.stderr))
         # only the strings within the limit arrive, each with its own length
         trace = [line for line in result.stderr.splitlines() if line.startswith('CONNECT ')]
-        assert trace == ['CONNECT 32767', 'CONNECT 32758', 'CONNECT 32767'], repr(trace)
-        print(result.stdout, end='')
+        assert trace == ['CONNECT 32767', 'CONNECT 32758', 'CONNECT 32767'], redacted_repr(trace)
+        print(redact(result.stdout), end='')
 
 
 if __name__ == '__main__':

@@ -152,7 +152,7 @@ case "$STUB_MODE" in
         printf '\377%s\n' "$STUB_SECRET" >&2
         exit 3 ;;
     trace)
-        for prefix in ODBC_BIND_TRACE ODBC_FAULT_TRACE ATTRIBUTE; do
+        for prefix in ODBC_BIND_TRACE ODBC_FAULT_TRACE ATTRIBUTE CONNECT; do
             printf '%s %s\n' "$prefix" "$STUB_SECRET" >&2
         done
         exit 0 ;;
@@ -184,7 +184,10 @@ sys.argv = [script, module]
 runpy.run_path(script, run_name="__main__")
 """
 HERE = Path(__file__).resolve().parent
-RUNNERS = ("run-connection-options.py", "run-bind-failure.py", "run-driver-faults.py")
+RUNNERS = ("run-connection-options.py", "run-connection-length.py", "run-connection-string.py", "run-bind-failure.py",
+           "run-driver-faults.py")
+# the test program of this runner checks the values itself, and the runner reads no trace
+NO_TRACE = ("run-connection-string.py",)
 FRAGMENT = "SECRET19"
 SECRET = "fake\\'\"" + FRAGMENT
 
@@ -211,7 +214,10 @@ class RunnerFailureTest(unittest.TestCase):
             for mode in ("fail", "hang", "binary", "trace"):
                 with self.subTest(runner=runner, mode=mode):
                     result = self.run_runner(runner, mode)
-                    self.assertNotEqual(0, result.returncode, "the failure is reported")
+                    if mode == "trace" and runner in NO_TRACE:
+                        self.assertEqual(0, result.returncode, "no trace is read")
+                    else:
+                        self.assertNotEqual(0, result.returncode, "the failure is reported")
                     self.assertTrue(FRAGMENT.encode() not in result.stdout, "the credential is not in the output")
                     self.assertTrue(b"0xff" not in result.stdout, "no byte of the output is in an error")
 

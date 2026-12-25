@@ -75,6 +75,7 @@ ${MODULE_SRC_DIR}/test/docker_test/check-loaded-modules.sh ${MODULE_SRC_DIR}/bui
 python3 -B -W error test/native/run-connection-options.py "build/odbc-api-$(qore --latest-module-api).qmod"
 RESULTS="$RESULTS $?"
 python3 -B -W error test/native/run-connection-length.py "build/odbc-api-$(qore --latest-module-api).qmod"
+RESULTS="$RESULTS $?"
 python3 -B -W error test/native/run-connection-string.py "build/odbc-api-$(qore --latest-module-api).qmod"
 RESULTS="$RESULTS $?"
 
