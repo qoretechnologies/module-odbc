@@ -301,6 +301,11 @@ Servername = %s
             {"db": maria + "INITSTMT={a}};b}"},
             {"db": pg + "Database={a;b}"},
             {"db": pg + "Port=1;Fetch=10;A7=20"},
+            {"db": maria + "NOLOCALINFILE=0"},
+            {"db": maria + "NoLocalInfile="},
+            {"db": maria + "NOLOCALINFILE=no"},
+            {"db": maria + "NOLOCALINFILE=1;NOLOCALINFILE=0"},
+            {"db": "DSN=files_MariaDB;NOLOCALINFILE=0"},
         ));
         assertRefused(r[0], "different values for the key 'PORT'", "two ports");
         assertRefused(r[1], "different values for the key 'SERVER'", "two names of the server key, PostgreSQL");
@@ -320,6 +325,9 @@ Servername = %s
         assertRefused(r[15], "'INITSTMT' has characters", "braces and a semicolon in a value");
         assertRefused(r[16], "'DATABASE' has characters", "a semicolon in a value that the driver takes as it is");
         assertRefused(r[17], "different values for the key 'A7'", "two names of another key");
+        for (int i = 18; i < 23; ++i) {
+            assertRefused(r[i], "'NOLOCALINFILE' can only be 1", "local files " + i);
+        }
         # no value of the connection is shown
         map assertEq(-1, (r[$1].desc ?? "").find("other.example"), "no value in message " + $1), (1, 2, 3);
     }
@@ -369,7 +377,9 @@ Servername = %s
     private list<hash<auto>> runKeys(string driver, list<string> names) {
         list<hash<auto>> conns = ();
         foreach string name in (names) {
-            push conns, {"db": sprintf("DRIVER={%s};SERVER=%s;PORT=1;%s=0", driver, Allowed, name)};
+            # 0 would allow the driver to send local files, see ambiguous()
+            int value = name == "NOLOCALINFILE" ? 1 : 0;
+            push conns, {"db": sprintf("DRIVER={%s};SERVER=%s;PORT=1;%s=%d", driver, Allowed, name, value)};
         }
         return run(conns);
     }

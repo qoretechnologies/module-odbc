@@ -54,6 +54,11 @@ Driver = /nonexistent/libmaodbc.so
 SERVER = 127.0.0.1
 SSLCA = /nonexistent/ca.pem
 
+[maria_files]
+Driver = MariaDB
+SERVER = 127.0.0.1
+NOLOCALINFILE = 0
+
 [other_key]
 Driver = PostgreSQL
 Servername = 127.0.0.1
@@ -70,12 +75,12 @@ pqopt = connect_timeout=1
         assertEq("DRIVER={PostgreSQL};SERVERNAME=localhost;PORT=11;DATABASE=db;UID=user;PWD=pass;"
             "PQOPT={hostaddr=" + address() + "};",
             connect("DRIVER={PostgreSQL};Server={localhost};Port=11;Database=db", "user", "pass"), "PostgreSQL");
-        assertEq("DRIVER={MariaDB};SERVER=127.0.0.1;PORT=3306;DB=db;UID=user;PWD={pa;ss};",
+        assertEq("DRIVER={MariaDB};SERVER=127.0.0.1;PORT=3306;DB=db;UID=user;PWD={pa;ss};NOLOCALINFILE=1;",
             connect("DRIVER=MariaDB;DB=db;SERVERNAME=127.0.0.1", "user", "pa;ss"), "MariaDB");
-        assertEq("DRIVER={MariaDB};SERVER=::1;PORT=12;",
+        assertEq("DRIVER={MariaDB};SERVER=::1;PORT=12;NOLOCALINFILE=1;",
             connect("PORT=12;DRIVER=MariaDB;SERVER=::1"), "MariaDB, IPv6");
         # the driver gets the checked address and not the name
-        assertEq("DRIVER={MariaDB};SERVER=" + address(gethostname()) + ";PORT=12;",
+        assertEq("DRIVER={MariaDB};SERVER=" + address(gethostname()) + ";PORT=12;NOLOCALINFILE=1;",
             connect("PORT=12;DRIVER=MariaDB;SERVER=" + gethostname()), "MariaDB, a host name");
         assertEq("DRIVER={MySQL};SERVER=127.0.0.1;PORT=3306;UID=user;",
             connect("DRIVER=MySQL;UID=other;SERVER=127.0.0.1;SERVER=127.0.0.1", "user"),
@@ -90,10 +95,17 @@ pqopt = connect_timeout=1
     dsn() {
         assertEq("DRIVER={PostgreSQL};SERVERNAME=127.0.0.1;PORT=11;READONLY=0;UID=user;PASSWORD=dsnpass;COMMLOG=0;"
             "PQOPT={hostaddr=127.0.0.1};", connect("DSN=pg;ReadOnly=0", "user"), "PostgreSQL");
-        assertEq("DRIVER={/nonexistent/libmaodbc.so};SERVER=127.0.0.1;PORT=3306;SSLCA=/nonexistent/ca.pem;",
-            connect("maria"), "a driver path and a file in the DSN");
+        assertEq("DRIVER={/nonexistent/libmaodbc.so};SERVER=127.0.0.1;PORT=3306;SSLCA=/nonexistent/ca.pem;"
+            "NOLOCALINFILE=1;", connect("maria"), "a driver path and a file in the DSN");
         assertEq("DRIVER={/nonexistent/libmaodbc.so};SERVER=127.0.0.1;PORT=3306;CHARSET=utf8mb4;"
-            "SSLCA=/nonexistent/ca.pem;", connect("DSN=maria;CHARSET=utf8mb4"), "the file of the DSN stays");
+            "SSLCA=/nonexistent/ca.pem;NOLOCALINFILE=1;", connect("DSN=maria;CHARSET=utf8mb4"),
+            "the file of the DSN stays");
+        # only the DSN can allow the driver to send local files
+        assertEq("DRIVER={MariaDB};SERVER=127.0.0.1;PORT=3306;NOLOCALINFILE=0;", connect("maria_files"),
+            "local files allowed by the DSN");
+        assertEq("DRIVER={MariaDB};SERVER=127.0.0.1;PORT=3306;NOLOCALINFILE=1;",
+            connect("DSN=maria_files;NOLOCALINFILE=1"), "local files refused by the connection string");
+        assertThrows("NETWORK-ACCESS-DENIED", "can only be 1", \connect(), "DSN=maria_files;NOLOCALINFILE=0");
         assertThrows("NETWORK-ACCESS-DENIED", "'SOMETHING' of the DSN", \connect(), "other_key");
         assertThrows("NETWORK-ACCESS-DENIED", "pqopt", \connect(), "pg_pqopt");
     }

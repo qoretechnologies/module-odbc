@@ -41,6 +41,8 @@
       Connector/ODBC 8.4 and 9.5 for data types, SQL, timeouts, character sets, cursors and TLS
     - keys that name a file, a directory or a library, or that make the driver write a log file or send a local file to
       the server, are accepted only in a DSN: for example \c SSLCA, \c SSLKEY, \c PLUGIN_DIR, \c CommLog
+    - with MariaDB Connector/ODBC, the module writes \c NOLOCALINFILE=1 (no local file is sent to the server) unless the
+      DSN has this key; a connection string can only have it with the value \c 1
     - keys that read \c my.cnf (\c USE_MYCNF, or 65536 in \c OPTION) or that find the server in another way
       (\c ENABLE_DNS_SRV) are not accepted
     - a value cannot have both \c ';' and <tt>}</tt>; with psqlODBC, only the password and \c ConnSettings can have one

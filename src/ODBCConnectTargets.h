@@ -486,6 +486,9 @@ public:
                 return false;
             }
         }
+        if (kind == DK_MARIADB && !find("NOLOCALINFILE")) {
+            out += "NOLOCALINFILE=1;";
+        }
         if (kind == DK_POSTGRESQL) {
             out += "PQOPT=" + odbc_connstr::brace("hostaddr=" + addr) + ";";
         }
@@ -572,6 +575,11 @@ private:
             option = k->option;
         }
         if (!strcmp(option, "OPTION") && !checkOption(value, dsn, err)) {
+            return false;
+        }
+        // the driver sends any file that the server asks for unless this is on; only the DSN can allow that
+        if (!dsn && !strcmp(option, "NOLOCALINFILE") && value != "1") {
+            err = "the key '" + key + "' can only be 1 in a connection string";
             return false;
         }
         for (Entry& e : entries) {
