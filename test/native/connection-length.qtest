@@ -39,7 +39,8 @@ class ConnectionLengthTest inherits QUnit::Test {
     }
 
     #! A connection that was checked for a sandbox gets the server and the checked address in front of its text
-    /** The driver is known by the name of its library, which is not loaded
+    /** The driver is defined in the odbcinst.ini of the runner and known by the name of its library, which is not loaded.
+        The module writes the text again, with the driver's name in braces.
     */
     sandboxed() {
         Program p(PO_NEW_STYLE);
@@ -57,8 +58,8 @@ class ConnectionLengthTest inherits QUnit::Test {
         sm.setRawDatasourcePolicy(True);
 %endif
         p.setSandboxManager(sm);
-        string start = "DRIVER=/unused/psqlodbcw.so;Servername=127.0.0.1;Port=1;APP=";
-        int added = "Servername={127.0.0.1};Port=1;pqopt={hostaddr=127.0.0.1};".size();
+        string start = "DRIVER=PostgreSQL;Servername=127.0.0.1;Port=1;ConnSettings=";
+        int added = "{}PQOPT={hostaddr=127.0.0.1};".size();
         code text = string sub (int size) {
             return start + strmul("a", size - start.size() - 1) + ";";
         };

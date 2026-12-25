@@ -1,0 +1,151 @@
+#!/usr/bin/env qore
+# Copyright 2026 Qore Technologies, s.r.o.; SPDX-License-Identifier: MIT
+#
+# The connection string that the module gives to the driver manager: run with run-connection-string.py, which preloads
+# connection-string.cpp; no connection is made.  All values are invented.
+%modern
+%requires QUnit
+%requires FsUtil
+%prepend-module-path "${SCRIPT_DIR}/../../build"
+%requires odbc
+%exec-class ConnectionStringTest
+
+class ConnectionStringTest inherits QUnit::Test {
+    private {
+        string file;
+        TmpDir tmp("odbc-connection-string-");
+    }
+
+    constructor() : Test("ODBC connection strings", "1.0", \ARGV) {
+        addTestCase("a checked connection", \checked());
+        addTestCase("a checked connection with a DSN", \dsn());
+        addTestCase("a connection that is not checked", \unchecked());
+        set_return_value(main());
+    }
+
+    globalSetUp() {
+        file = tmp.path + "/string";
+        setenv("ODBC_TEST_STRING_FILE", file);
+        setenv("ODBCSYSINI", tmp.path);
+        setenv("ODBCINI", tmp.path + "/user.ini");
+        write("odbcinst.ini", "[PostgreSQL]
+Driver = /nonexistent/psqlodbcw.so
+
+[MariaDB]
+Driver = /nonexistent/libmaodbc.so
+
+[MySQL]
+Driver = /nonexistent/libmyodbc9w.so
+");
+        write("user.ini", "[pg]
+Driver = PostgreSQL
+Description = an example
+Servername = 127.0.0.1
+Port = 11
+Username = dsnuser
+Password = dsnpass
+Trace = No
+Optimizer = 0
+ReadOnly = 1
+CommLog = 0
+
+[maria]
+Driver = /nonexistent/libmaodbc.so
+SERVER = 127.0.0.1
+SSLCA = /nonexistent/ca.pem
+
+[other_key]
+Driver = PostgreSQL
+Servername = 127.0.0.1
+Something = 1
+
+[pg_pqopt]
+Driver = PostgreSQL
+Servername = 127.0.0.1
+pqopt = connect_timeout=1
+");
+    }
+
+    checked() {
+        assertEq("DRIVER={PostgreSQL};SERVERNAME=localhost;PORT=11;DATABASE=db;UID=user;PWD=pass;"
+            "PQOPT={hostaddr=" + address() + "};",
+            connect("DRIVER={PostgreSQL};Server={localhost};Port=11;Database=db", "user", "pass"), "PostgreSQL");
+        assertEq("DRIVER={MariaDB};SERVER=127.0.0.1;PORT=3306;DB=db;UID=user;PWD={pa;ss};",
+            connect("DRIVER=MariaDB;DB=db;SERVERNAME=127.0.0.1", "user", "pa;ss"), "MariaDB");
+        assertEq("DRIVER={MariaDB};SERVER=::1;PORT=12;",
+            connect("PORT=12;DRIVER=MariaDB;SERVER=::1"), "MariaDB, IPv6");
+        # the driver gets the checked address and not the name
+        assertEq("DRIVER={MariaDB};SERVER=" + address(gethostname()) + ";PORT=12;",
+            connect("PORT=12;DRIVER=MariaDB;SERVER=" + gethostname()), "MariaDB, a host name");
+        assertEq("DRIVER={MySQL};SERVER=127.0.0.1;PORT=3306;UID=user;",
+            connect("DRIVER=MySQL;UID=other;SERVER=127.0.0.1;SERVER=127.0.0.1", "user"),
+            "MySQL, the user name of the datasource");
+        # psqlODBC decodes a password without braces
+        assertEq("DRIVER={PostgreSQL};SERVERNAME=127.0.0.1;PORT=5432;PWD=a%2Bb;PQOPT={hostaddr=127.0.0.1};",
+            connect("DRIVER={PostgreSQL};Server=127.0.0.1;PWD=a%2Bb"), "an encoded password");
+        assertEq("DRIVER={PostgreSQL};SERVERNAME=127.0.0.1;PORT=5432;PWD={a%2Bb};PQOPT={hostaddr=127.0.0.1};",
+            connect("DRIVER={PostgreSQL};Server=127.0.0.1;PWD={a%2Bb}"), "a password in braces");
+    }
+
+    dsn() {
+        assertEq("DRIVER={PostgreSQL};SERVERNAME=127.0.0.1;PORT=11;READONLY=0;UID=user;PASSWORD=dsnpass;COMMLOG=0;"
+            "PQOPT={hostaddr=127.0.0.1};", connect("DSN=pg;ReadOnly=0", "user"), "PostgreSQL");
+        assertEq("DRIVER={/nonexistent/libmaodbc.so};SERVER=127.0.0.1;PORT=3306;SSLCA=/nonexistent/ca.pem;",
+            connect("maria"), "a driver path and a file in the DSN");
+        assertEq("DRIVER={/nonexistent/libmaodbc.so};SERVER=127.0.0.1;PORT=3306;CHARSET=utf8mb4;"
+            "SSLCA=/nonexistent/ca.pem;", connect("DSN=maria;CHARSET=utf8mb4"), "the file of the DSN stays");
+        assertThrows("NETWORK-ACCESS-DENIED", "'SOMETHING' of the DSN", \connect(), "other_key");
+        assertThrows("NETWORK-ACCESS-DENIED", "pqopt", \connect(), "pg_pqopt");
+    }
+
+    #! a connection of code without a sandbox is passed on as before
+    unchecked() {
+        remove_file();
+        Datasource ds({"type": "odbc", "user": "user", "db": "DRIVER=Any;Server=a;Server=b;Something=1"});
+        assertThrows("ODBC-CONNECTION-ERROR", \ds.open());
+        assertEq("DRIVER=Any;Server=a;Server=b;Something=1;USER=user;UID=user;", ReadOnlyFile::readTextFile(file));
+    }
+
+    #! the first address of a host
+    private string address(string host = "localhost") {
+        return getaddrinfo(host, NOTHING, AF_UNSPEC)[0].address;
+    }
+
+    private remove_file() {
+        if (is_file(file)) {
+            unlink(file);
+        }
+    }
+
+    #! returns the connection string that the driver manager gets for a connection of sandboxed code
+    private string connect(string db, *string user, *string pass) {
+        remove_file();
+        Program p(PO_NEW_STYLE);
+        p.parse("
+sub try_open(hash<auto> h) {
+    Datasource ds(h);
+    ds.open();
+}", "sandboxed");
+        SandboxManager sm();
+        sm.setNetworkDefaultPolicy(True);
+        sm.addNetworkDeniedIPRange("10.255.255.2/32");
+%ifdef HAVE_SANDBOX_RAW_DATASOURCE_POLICY
+        sm.setRawDatasourcePolicy(True);
+%endif
+        p.setSandboxManager(sm);
+        try {
+            p.callFunction("try_open", {"type": "odbc", "db": db, "user": user, "pass": pass});
+        } catch (hash<ExceptionInfo> ex) {
+            if (ex.err != "ODBC-CONNECTION-ERROR") {
+                rethrow;
+            }
+        }
+        return ReadOnlyFile::readTextFile(file);
+    }
+
+    private write(string name, string data) {
+        File f();
+        f.open2(tmp.path + "/" + name, O_CREAT | O_WRONLY | O_TRUNC, 0600);
+        f.write(data);
+    }
+}

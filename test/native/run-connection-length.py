@@ -19,12 +19,13 @@ def main():
         library = Path(temp) / 'connect.so'
         subprocess.run(['c++', '-std=c++17', '-g', '-Wall', '-Wextra', '-Werror', '-shared', '-fPIC',
                         str(root / 'connection-length.cpp'), '-o', str(library)], check=True)
+        (Path(temp) / 'odbcinst.ini').write_text('[PostgreSQL]\nDriver = /nonexistent/psqlodbcw.so\n')
         command = ['qore', '--exec-mode=ast', '-b', '--enable-debug', '-l', str(module),
                    str(root / 'connection-length.qtest')]
         if args.valgrind:
             command = ['valgrind', '--quiet', '--error-exitcode=99', '--leak-check=full',
                        '--errors-for-leak-kinds=definite,indirect'] + command
-        result = subprocess.run(command, env=dict(os.environ, LD_PRELOAD=str(library)),
+        result = subprocess.run(command, env=dict(os.environ, LD_PRELOAD=str(library), ODBCSYSINI=temp),
                                 capture_output=True, text=True, errors='replace', timeout=240)
         if result.returncode:
             raise AssertionError(result.stdout + result.stderr)

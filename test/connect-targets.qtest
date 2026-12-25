@@ -37,12 +37,55 @@ const ChildErrorCodes = (
     "PARSE-EXCEPTION", "LOAD-MODULE-ERROR", "NETWORK-ACCESS-DENIED",
 );
 
+#! the keys that a sandboxed connection string can have for each driver, beside the server and the port
+const KnownKeys = {
+    "PostgreSQL": "DATABASE DX SSLMODE CA READONLY A0 PROTOCOL A1 FAKEOIDINDEX A2 SHOWOIDCOLUMN A3 ROWVERSIONING "
+        "A4 SHOWSYSTEMTABLES A5 CONNSETTINGS A6 FETCH A7 UNKNOWNSIZES A9 MAXVARCHARSIZE B0 "
+        "MAXLONGVARCHARSIZE B1 USEDECLAREFETCH B6 TEXTASLONGVARCHAR B7 UNKNOWNSASLONGVARCHAR B8 "
+        "BOOLSASCHAR B9 PARSE C0 EXTRASYSTABLEPREFIXES C2 LFCONVERSION C5 UPDATABLECURSORS C4 "
+        "TRUEISMINUS1 C6 BI BYTEAASLONGVARBINARY C7 USESERVERSIDEPREPARE C8 LOWERCASEIDENTIFIER C9 "
+        "NUMERICAS D6 OPTIONALERRORS D7 FETCHREFCURSORS DA BATCHSIZE D8 IGNORETIMEOUT D9 KEEPALIVETIME "
+        "D1 KEEPALIVEINTERVAL D2 LIE UID USERNAME PWD PASSWORD",
+    "MariaDB": "TCPIP DATABASE DB OPTIONS OPTION INITSTMT CHARSET ATTR CONN_TIMEOUT READ_TIMEOUT WRITE_TIMEOUT "
+        "AUTO_RECONNECT NO_PROMPT INTERACTIVE FORWARDONLY SCHEMANOERROR NULLISCURRENT STREAMRS NO_CACHE "
+        "EDSERVER PREPONCLIENT PSCACHESIZE MAXCACHEKEY PCALLBACK RCALLBACK NOBIGINT TRUNCDT FORCETLS "
+        "TLSVERSION SSLCIPHER SSLVERIFY TLSPEERFP SSLFP NOLOCALINFILE UID USER PWD PASSWORD",
+    "MySQL": "MULTI_HOST DATABASE DB OPTION INITSTMT CHARSET READTIMEOUT WRITETIMEOUT INTERACTIVE PREFETCH "
+        "FOUND_ROWS BIG_PACKETS COMPRESSED_PROTO NO_BIGINT SAFE AUTO_RECONNECT AUTO_IS_NULL "
+        "NO_BINARY_RESULT CAN_HANDLE_EXP_PWD ENABLE_CLEARTEXT_PLUGIN GET_SERVER_PUBLIC_KEY NO_PROMPT "
+        "DYNAMIC_CURSOR NO_DEFAULT_CURSOR NO_LOCALE PAD_SPACE NO_CACHE FULL_COLUMN_NAMES IGNORE_SPACE "
+        "NO_CATALOG NO_SCHEMA NO_TRANSACTIONS FORWARD_CURSOR MULTI_STATEMENTS COLUMN_SIZE_S32 "
+        "MIN_DATE_TO_ZERO ZERO_DATE_TO_MIN DFLT_BIGINT_BIND_STR NO_SSPS NO_DATE_OVERFLOW NO_TLS_1_2 "
+        "NO_TLS_1_3 TLS-VERSIONS SSL-MODE SSLMODE SSLVERIFY SSL-CIPHER SSLCIPHER UID USER PWD PASSWORD",
+};
+
+#! keys that it cannot have: those that the drivers do not know, or that name or use a file, a library or another server
+const RefusedKeys = {
+    "PostgreSQL": "DEBUG COMMLOG LOGDIR B2 B3 CX AB XAOPT SSLROOTCERT DESCRIPTION KSQO SOMETHING",
+    "MariaDB": "SSLCA SSLCAPATH SSLCRL SSLCRLPATH SSLKEY SSLCERT TLSKEYPWD SERVERKEY PLUGIN_DIR TRACE "
+        "TLSPEERFPLIST SSLFPLIST USE_MYCNF NAMEDPIPE SSLMODE USERNAME SOMETHING",
+    "MySQL": "SSL-CA SSLCA SSL-CAPATH SSLCAPATH SSL-CRL SSL-CRLPATH SSL-KEY SSLKEY SSL-CERT SSLCERT RSAKEY "
+        "PLUGIN_DIR DEFAULT_AUTH LOG_QUERY ENABLE_LOCAL_INFILE LOAD_DATA_LOCAL_DIR USE_MYCNF NAMED_PIPE "
+        "ENABLE_DNS_SRV OCI_CONFIG_FILE OCI_CONFIG_PROFILE AUTHENTICATION-KERBEROS-MODE OPENTELEMETRY "
+        "OPENID-TOKEN-FILE WEBAUTHN_DEVICE_NUMBER PWD1 PASSWORD1 SERVERNAME SOMETHING",
+};
+
+#! the key for a file or a log that the test's DSN of each driver has
+const DsnKeys = {
+    "PostgreSQL": "CommLog=0",
+    "MariaDB": "SSLCA=/nonexistent/ca.pem",
+    "MySQL": "SSL-CA=/nonexistent/ca.pem",
+};
+
 #! the drivers of odbcinst.ini: none of their libraries exists
 const OdbcInst = "[PostgreSQL]
 Driver = /nonexistent/psqlodbcw.so
 
 [MariaDB]
 Driver = /nonexistent/libmaodbc.so
+
+[MySQL]
+Driver = /nonexistent/libmyodbc9w.so
 
 [ODBC Driver 18 for SQL Server]
 Driver = /nonexistent/libmsodbcsql-18.5.so.1.1
@@ -76,6 +119,11 @@ public class ConnectTargetsTest inherits QUnit::Test {
         addTestCase("SQL Server drivers are refused (TDS routing)", \mssql());
         addTestCase("DSNs resolved by the driver manager", \dsns());
         addTestCase("what cannot be checked is refused", \refused());
+        addTestCase("known keys", \knownKeys());
+        addTestCase("refused keys", \refusedKeys());
+        addTestCase("the files that a DSN names", \dsnFiles());
+        addTestCase("ambiguous connection strings", \ambiguous());
+        addTestCase("repeated values", \repeated());
         addTestCase("a sandboxed connection to the database", \database());
         set_return_value(main());
     }
@@ -97,7 +145,25 @@ Port = 1
 [both]
 Driver = PostgreSQL
 Servername = %s
-", Denied, Allowed, Denied));
+
+[files_PostgreSQL]
+Driver = PostgreSQL
+Servername = %s
+Port = 1
+CommLog = 0
+
+[files_MariaDB]
+Driver = MariaDB
+SERVER = %s
+PORT = 1
+SSLCA = /nonexistent/ca.pem
+
+[files_MySQL]
+Driver = MySQL
+SERVER = %s
+PORT = 1
+SSL-CA = /nonexistent/ca.pem
+", Denied, Allowed, Denied, Allowed, Allowed, Allowed));
         user_ini = tmp.path + "/user.ini";
         writeFile(user_ini, sprintf("[both]
 Driver = PostgreSQL
@@ -114,22 +180,26 @@ Servername = %s
         list<hash<auto>> r = run((
             {"db": sprintf("DRIVER={PostgreSQL};Servername=%s;Port=1", Allowed)},
             {"db": sprintf("DRIVER={PostgreSQL};Servername=%s", Denied)},
-            {"db": sprintf("DRIVER=/usr/lib/psqlodbcw.so;Server=%s;Port=5432", Denied)},
+            {"db": sprintf("DRIVER={PostgreSQL};Server=%s;Port=5432", Denied)},
         ));
         assertAllowed(r[0], "driver name, Servername");
         assertDenied(r[1], "default port");
-        assertDenied(r[2], "driver path, Server");
+        assertDenied(r[2], "Server");
     }
 
     mysql() {
         list<hash<auto>> r = run((
             {"db": sprintf("DRIVER={MariaDB};SERVER=%s;PORT=1", Allowed)},
             {"db": sprintf("DRIVER={MariaDB};SERVER=%s", Denied)},
-            {"db": sprintf("DRIVER=/usr/lib/libmyodbc8w.so;SERVER=%s;PORT=3306", Denied)},
+            {"db": sprintf("DRIVER={MySQL};SERVER=%s;PORT=3306", Denied)},
+            {"db": sprintf("DRIVER={MySQL};SERVER=%s;PORT=1", Allowed)},
+            {"db": sprintf("DRIVER={MariaDB};SERVERNAME=%s", Denied)},
         ));
         assertAllowed(r[0], "MariaDB");
         assertDenied(r[1], "default port");
-        assertDenied(r[2], "MySQL by path");
+        assertDenied(r[2], "MySQL");
+        assertAllowed(r[3], "MySQL, allowed");
+        assertDenied(r[4], "MariaDB, SERVERNAME");
     }
 
     mssql() {
@@ -140,7 +210,7 @@ Servername = %s
         ));
         assertRefused(r[0], "TDS routing", "driver 18");
         assertRefused(r[1], "TDS routing", "driver 17");
-        assertRefused(r[2], "TDS routing", "driver by path");
+        assertRefused(r[2], "path of its library", "driver by path");
     }
 
     dsns() {
@@ -170,7 +240,7 @@ Servername = %s
             {"db": sprintf("DRIVER={PostgreSQL};Servername=%s;pqopt={hostaddr=%s}", Allowed, Denied)},
             {"db": sprintf("DRIVER={PostgreSQL};Servername=%s,%s", Allowed, Denied)},
             {"db": "DRIVER={MariaDB};SERVER=localhost"},
-            {"db": sprintf("DRIVER={MariaDB};SERVER=%s;SSLMODE=VERIFY_IDENTITY", Allowed)},
+            {"db": sprintf("DRIVER={MySQL};SERVER=%s;SSLMODE=VERIFY_IDENTITY", Allowed)},
             {"db": "DRIVER={Unknown Driver};Server=x"},
         ));
         assertRefused(r[0], "is not defined", "missing DSN");
@@ -187,6 +257,83 @@ Servername = %s
         assertRefused(r[11], "not defined in odbcinst.ini", "driver not in odbcinst.ini");
     }
 
+    #! each key that is known for a driver is accepted, and the connection goes on to the driver manager
+    knownKeys() {
+        foreach hash<auto> i in (KnownKeys.pairIterator()) {
+            list<string> names = i.value.split(" ");
+            list<hash<auto>> r = runKeys(i.key, names);
+            assertEq(names.size(), r.size(), i.key);
+            map assertAllowed(r[$#], i.key + " " + $1), names;
+        }
+    }
+
+    #! keys that are not known, or that are accepted only from a DSN
+    refusedKeys() {
+        foreach hash<auto> i in (RefusedKeys.pairIterator()) {
+            list<string> names = i.value.split(" ");
+            list<hash<auto>> r = runKeys(i.key, names);
+            assertEq(names.size(), r.size(), i.key);
+            map assertRefused(r[$#], sprintf("the key '%s' is not known", $1), i.key + " " + $1), names;
+        }
+    }
+
+    #! a connection string that the driver could read in another way than the check is refused
+    ambiguous() {
+        string pg = sprintf("DRIVER={PostgreSQL};Servername=%s;Port=1;", Allowed);
+        string maria = sprintf("DRIVER={MariaDB};SERVER=%s;PORT=1;", Allowed);
+        string mysql = sprintf("DRIVER={MySQL};SERVER=%s;PORT=1;", Allowed);
+        list<hash<auto>> r = run((
+            {"db": pg + "Port=2"},
+            {"db": pg + "Server=other.example"},
+            {"db": maria + "SERVERNAME=other.example"},
+            {"db": maria + "server=other.example"},
+            {"db": mysql + "PORT=2"},
+            {"db": pg + "D5={connect_timeout=1}"},
+            {"db": "DSN=pg_allowed;DSN=pg_denied"},
+            {"db": "DRIVER=/usr/lib/psqlodbcw.so;Servername=" + Allowed},
+            {"db": maria + "OPTION=65536"},
+            {"db": maria + "OPTION= 0x10000"},
+            {"db": maria + "OPTION=4"},
+            {"db": mysql + "MULTI_HOST=2"},
+            {"db": sprintf("DRIVER={MySQL};SERVER=%s:2;PORT=1", Allowed)},
+            {"db": sprintf("DRIVER={MySQL};SERVER={::1};PORT=1")},
+            {"db": maria + "SSLVERIFY=1"},
+            {"db": maria + "INITSTMT={a}};b}"},
+            {"db": pg + "Database={a;b}"},
+            {"db": pg + "Port=1;Fetch=10;A7=20"},
+        ));
+        assertRefused(r[0], "different values for the key 'PORT'", "two ports");
+        assertRefused(r[1], "different values for the key 'SERVER'", "two names of the server key, PostgreSQL");
+        assertRefused(r[2], "different values for the key 'SERVERNAME'", "two names of the server key, MariaDB");
+        assertRefused(r[3], "different values for the key 'SERVER'", "two servers");
+        assertRefused(r[4], "different values for the key 'PORT'", "two ports, MySQL");
+        assertRefused(r[5], "pqopt", "the short name of pqopt");
+        assertRefused(r[6], "different values for the key 'DSN'", "two DSNs");
+        assertRefused(r[7], "path of its library", "a driver by its path");
+        assertRefused(r[8], "'OPTION' turns on", "values from my.cnf");
+        assertRefused(r[9], "'OPTION' is not a number", "not a decimal number");
+        assertRefused(r[10], "'OPTION' turns on", "a log file");
+        assertRefused(r[11], "list of servers", "any value of MULTI_HOST");
+        assertRefused(r[12], "must be given as PORT", "a port in the server, MySQL");
+        assertRefused(r[13], "IPv4 address", "an IPv6 address, MySQL");
+        assertRefused(r[14], "verifies the host name", "MariaDB SSLVERIFY");
+        assertRefused(r[15], "'INITSTMT' has characters", "braces and a semicolon in a value");
+        assertRefused(r[16], "'DATABASE' has characters", "a semicolon in a value that the driver takes as it is");
+        assertRefused(r[17], "different values for the key 'A7'", "two names of another key");
+        # no value of the connection is shown
+        map assertEq(-1, (r[$1].desc ?? "").find("other.example"), "no value in message " + $1), (1, 2, 3);
+    }
+
+    #! the same value twice has only one meaning; the login of the datasource wins over the one in the string
+    repeated() {
+        list<hash<auto>> r = run((
+            {"db": sprintf("DRIVER={PostgreSQL};Servername=%s;Port=1;Server=%s;PORT=1", Allowed, Allowed)},
+            {"connstr": sprintf("odbc:user/pass@DRIVER={MariaDB};SERVER=%s;PORT=1;UID=other", Allowed)},
+        ));
+        assertAllowed(r[0], "the same values");
+        assertAllowed(r[1], "a user name in both");
+    }
+
     #! a sandboxed Program connects to the database of QORE_DB_CONNSTR_ODBC, pinned to the checked address
     database() {
         if (!ENV.QORE_DB_CONNSTR_ODBC) {
@@ -194,6 +341,37 @@ Servername = %s
         }
         hash<auto> r = run(({"connstr": ENV.QORE_DB_CONNSTR_ODBC},), True)[0];
         assertTrue(r.ok, "the sandboxed connection: " + make_json(r - "desc"));
+    }
+
+    #! only the DSN can have keys for files: a connection string can neither change nor add one, nor name another file
+    #! with DSNs
+    dsnFiles() {
+        foreach hash<auto> i in (RefusedKeys.pairIterator()) {
+            string dsn = "DSN=files_" + i.key;
+            list<string> names = i.value.split(" ") + ("ODBCINI", "ODBCSYSINI", "ODBCINSTINI");
+            list<hash<auto>> conns = ({"db": dsn}, {"db": dsn + ";" + DsnKeys{i.key}},
+                {"db": dsn + ";FILEDSN=/nonexistent/x.dsn"}, {"db": dsn + ";SAVEFILE=/nonexistent/x.dsn"});
+            foreach string name in (names) {
+                push conns, {"db": sprintf("%s;%s=/nonexistent/other", dsn, name)};
+            }
+            list<hash<auto>> r = run(conns);
+            assertAllowed(r[0], i.key + ": the keys of the DSN");
+            assertRefused(r[1], (DsnKeys{i.key} =~ x/^([^=]+)/)[0].upr(), i.key + ": the value of the DSN again");
+            assertRefused(r[2], "file DSN", i.key + ": FILEDSN");
+            assertRefused(r[3], "file DSN", i.key + ": SAVEFILE");
+            foreach string name in (names) {
+                assertRefused(r[$# + 4], "'" + name + "'", i.key + ": " + name);
+            }
+        }
+    }
+
+    #! runs a connection to the allowed address with each of the keys
+    private list<hash<auto>> runKeys(string driver, list<string> names) {
+        list<hash<auto>> conns = ();
+        foreach string name in (names) {
+            push conns, {"db": sprintf("DRIVER={%s};SERVER=%s;PORT=1;%s=0", driver, Allowed, name)};
+        }
+        return run(conns);
     }
 
     #! runs the connections in a child process with the test's odbc.ini files (or the system's, with \a system);

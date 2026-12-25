@@ -8,6 +8,10 @@
 
     - a connection string of more than 32767 bytes, the most that the ODBC API can take, is refused with
       \c ODBC-CONNECTION-STRING-ERROR; before, the driver manager got another length than the string has
+    - the connection string of a connection that is checked against the network policy of a sandbox is written by the
+      module, with each key once and only keys that are known for the driver, and the destination is determined from
+      these keys; <b>compatibility</b>: for such a connection, a key that is unknown or that has different values, and
+      a driver given by the path of its library in the connection string, are refused (see @ref odbc_sandbox_keys)
 
     @section odbcv2_1_1 odbc Driver Version 2.1.1
 

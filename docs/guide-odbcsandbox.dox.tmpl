@@ -20,12 +20,33 @@
 
     @section odbc_sandbox_drivers Drivers
 
-    The driver is the \c DRIVER of the connection string or of its DSN: a driver name from \c odbcinst.ini or the
-    path of its library, which the driver is recognized by.
+    The driver is the \c DRIVER of the connection string, which must be a driver name from \c odbcinst.ini, or the one
+    of its DSN, which can also be the path of its library.  It is recognized by the name of the library.
 
     |!Driver|!Destination|!Connection to the checked address
     |PostgreSQL (psqlODBC)|\c Servername or \c Server, \c Port (default 5432)|<tt>pqopt={hostaddr=...}</tt>; the host name is kept for TLS
-    |MySQL and MariaDB (Connector/ODBC)|\c Server, \c Port (default 3306)|the server is replaced by the address; a connection that verifies the server's host name (\c SSLMODE=VERIFY_IDENTITY, \c SSL_VERIFY_SERVER_CERT) is refused
+    |MySQL and MariaDB (Connector/ODBC)|\c Server (MariaDB: also \c Servername), \c Port (default 3306)|the server is replaced by the address; a connection that verifies the server's host name (MySQL: \c SSL-MODE=VERIFY_IDENTITY; \c SSLVERIFY) is refused
+
+    The driver of MySQL reads the text after a \c ':' in the server as a port, so its server must be a host name or an
+    IPv4 address.
+
+    @section odbc_sandbox_keys Keys of the Connection String
+
+    The driver does not get the connection string that the code gave, but one that the module writes from its keys and
+    those of its DSN: the driver first, and each key once.  The destination is determined from the same keys.  So:
+    - a key can be given more than once only with the same value; this also applies to different names of one key, such
+      as \c Server and \c Servername.  Only the user name and password can differ: those of the datasource are used
+      before those of the connection string
+    - only keys that are known for the driver are accepted: those of psqlODBC 17, MariaDB Connector/ODBC 3.2 and MySQL
+      Connector/ODBC 8.4 and 9.5 for data types, SQL, timeouts, character sets, cursors and TLS
+    - keys that name a file, a directory or a library, or that make the driver write a log file or send a local file to
+      the server, are accepted only in a DSN: for example \c SSLCA, \c SSLKEY, \c PLUGIN_DIR, \c CommLog
+    - keys that read \c my.cnf (\c USE_MYCNF, or 65536 in \c OPTION) or that find the server in another way
+      (\c ENABLE_DNS_SRV) are not accepted
+    - a value cannot have both \c ';' and <tt>}</tt>; with psqlODBC, only the password and \c ConnSettings can have one
+      of \c ';', <tt>{</tt> and <tt>}</tt>
+
+    Any other connection string is refused with \c NETWORK-ACCESS-DENIED; the message names the key.
 
     @section odbc_sandbox_refused Connections that are Refused
 
@@ -35,6 +56,8 @@
     - a DSN that is not defined, a connection string with both \c DSN and \c DRIVER, and file DSNs
     - local sockets and empty hosts, and lists of servers
     - libpq options set by the connection itself (\c pqopt)
+    - a driver given by the path of its library in the connection string
+    - keys that are not accepted (see @ref odbc_sandbox_keys)
 
     @section odbc_sandbox_reconnect Reconnects after a Lost Connection
 

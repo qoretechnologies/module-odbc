@@ -107,7 +107,13 @@ static inline std::string quote_value(const std::string& v) {
 }
 
 //! parses a connection string: <tt>key=value;...</tt>, a value in braces can contain ';' (and "}}" for '}')
-static inline bool parse_connection_string(const std::string& s, std::vector<keyval_t>& kv, std::string& err) {
+/** @param s the connection string
+    @param kv the keys (in upper case) and values are added here
+    @param err the reason if the return value is false
+    @param braced if not nullptr, true is added for each value that was given in braces, false for each other one
+*/
+static inline bool parse_connection_string(const std::string& s, std::vector<keyval_t>& kv, std::string& err,
+        std::vector<bool>* braced = nullptr) {
     size_t i = 0;
     while (i < s.size()) {
         size_t eq = s.find('=', i);
@@ -130,7 +136,8 @@ static inline bool parse_connection_string(const std::string& s, std::vector<key
             ++i;
         }
         std::string value;
-        if (i < s.size() && s[i] == '{') {
+        bool in_braces = i < s.size() && s[i] == '{';
+        if (in_braces) {
             ++i;
             bool closed = false;
             while (i < s.size()) {
@@ -166,6 +173,9 @@ static inline bool parse_connection_string(const std::string& s, std::vector<key
             ++i;
         }
         kv.emplace_back(key, value);
+        if (braced) {
+            braced->push_back(in_braces);
+        }
     }
     return true;
 }
