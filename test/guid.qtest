@@ -1,0 +1,114 @@
+#!/usr/bin/env qore
+# -*- mode: qore; indent-tabs-mode: nil -*-
+# Copyright (C) 2026 Qore Technologies, s.r.o.
+# SPDX-License-Identifier: MIT
+
+# Tests that a GUID (uuid) column is returned with all of its digits (qore#10119).
+# Runs against PostgreSQL (psqlODBC) given in QORE_DB_CONNSTR_ODBC.
+
+%modern
+
+%requires QUnit
+
+# load the locally-built odbc binary module from the build directory
+%prepend-module-path "${SCRIPT_DIR}/../build"
+%requires odbc
+
+%exec-class GuidTest
+
+class GuidTest inherits QUnit::Test {
+    private {
+        *Datasource ds;
+        string table = sprintf("odbc_guid_%d_%d", getpid(), now_us() % 1000000000);
+
+        #! each byte has its own value; zeros at the start of every group; only zeros; only the highest digits
+        const Guids = (
+            "01234567-89ab-cdef-fedc-ba9876543210",
+            "00000001-0002-0003-0405-060708090a0b",
+            "00000000-0000-0000-0000-000000000000",
+            "ffffffff-ffff-ffff-ffff-ffffffffffff",
+        );
+    }
+
+    constructor() : QUnit::Test("ODBC GUID columns", "1.0", \ARGV) {
+        addTestCase("the text of a GUID", \textTest());
+        addTestCase("GUIDs that differ in one byte", \oneByteTest());
+        addTestCase("a GUID column with NULL", \nullTest());
+        set_return_value(main());
+    }
+
+    globalSetUp() {
+        *string connstr = ENV.QORE_DB_CONNSTR_ODBC;
+        if (!connstr) {
+            return;
+        }
+        ds = new Datasource(connstr);
+        ds.open();
+        if (ds.getDriverRealName() != "PostgreSQL") {
+            ds.close();
+            remove ds;
+            return;
+        }
+        ds.exec("create table " + table + " (id int, u uuid)");
+        ds.commit();
+    }
+
+    globalTearDown() {
+        if (ds) {
+            ds.rollback();
+            ds.exec("drop table " + table);
+            ds.commit();
+            ds.close();
+        }
+    }
+
+    setUp() {
+        if (!ds) {
+            testSkip("QORE_DB_CONNSTR_ODBC does not give a PostgreSQL connection");
+        }
+    }
+
+    tearDown() {
+        if (ds) {
+            ds.rollback();
+        }
+    }
+
+    textTest() {
+        list<auto> rows = ();
+        foreach string guid in (Guids) {
+            ds.exec("insert into " + table + " values (%v, '" + guid + "')", $#);
+            rows += {"u": guid};
+        }
+        string sql = "select u from " + table + " order by id";
+        assertEq({"u": Guids}, ds.select(sql));
+        assertEq(rows, ds.selectRows(sql));
+        assertEq({"u": Guids[1]}, ds.selectRow("select u from " + table + " where id = 1"));
+        SQLStatement stmt(ds);
+        on_exit stmt.close();
+        stmt.prepare(sql);
+        assertEq(rows, stmt.fetchRows());
+        # the text finds its row again
+        foreach string guid in (Guids) {
+            assertEq({"id": $#}, ds.selectRow("select id from " + table + " where u::text = %v", guid));
+        }
+    }
+
+    oneByteTest() {
+        # one GUID for each of the 16 bytes, where only this byte is not zero
+        list<string> guids = map regex_subst(
+            strmul("00", $1) + "0f" + strmul("00", 15 - $1),
+            "^(.{8})(.{4})(.{4})(.{4})(.{12})$", "$1-$2-$3-$4-$5"), xrange(16);
+        foreach string guid in (guids) {
+            ds.exec("insert into " + table + " values (%v, '" + guid + "')", $#);
+        }
+        list<auto> result = ds.select("select u from " + table + " order by id").u;
+        assertEq(guids, result);
+        assertEq(16, (map {$1: True}, result).size());
+    }
+
+    nullTest() {
+        ds.exec("insert into " + table + " values (1, null), (2, '" + Guids[1] + "')");
+        assertEq({"u": (NULL, Guids[1])}, ds.select("select u from " + table + " order by id"));
+    }
+}

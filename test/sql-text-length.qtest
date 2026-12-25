@@ -1,0 +1,162 @@
+#!/usr/bin/env qore
+# -*- mode: qore; indent-tabs-mode: nil -*-
+# Copyright (C) 2026 Qore Technologies, s.r.o.
+# SPDX-License-Identifier: MIT
+
+# Tests that the database gets the whole SQL text when it has characters of more than one byte (qore#10116).
+# Each statement ends with a number: without the last bytes of the text, it would be a shorter number in a statement
+# that is still valid.  Runs against PostgreSQL (psqlODBC) given in QORE_DB_CONNSTR_ODBC.
+
+%modern
+
+%requires QUnit
+
+# load the locally-built odbc binary module from the build directory
+%prepend-module-path "${SCRIPT_DIR}/../build"
+%requires odbc
+
+%exec-class SqlTextLengthTest
+
+class SqlTextLengthTest inherits QUnit::Test {
+    private {
+        *Datasource ds;
+        string table = sprintf("odbc_text_%d_%d", getpid(), now_us() % 1000000000);
+
+        #! characters of one to four bytes, and texts of them
+        const Texts = {
+            "one byte": "a",
+            "two bytes": "é",
+            "three bytes": "€",
+            "four bytes": "😀",
+            "mixed": "aé€😀中",
+            "many": strmul("é", 40),
+        };
+        const Number = 1234567890;
+    }
+
+    constructor() : QUnit::Test("ODBC SQL text length", "1.0", \ARGV) {
+        addTestCase("select with the characters in each place", \selectTest());
+        addTestCase("select methods", \selectMethodsTest());
+        addTestCase("exec without and with arguments", \execTest());
+        addTestCase("array arguments", \arrayTest());
+        addTestCase("prepared statements", \preparedTest());
+        addTestCase("the text ends with the characters", \endTest());
+        addTestCase("a text given in another encoding", \encodingTest());
+        set_return_value(main());
+    }
+
+    globalSetUp() {
+        *string connstr = ENV.QORE_DB_CONNSTR_ODBC;
+        if (!connstr) {
+            return;
+        }
+        ds = new Datasource(connstr);
+        ds.open();
+        if (ds.getDriverRealName() != "PostgreSQL" || get_character_encoding(ds) != "UTF-8") {
+            ds.close();
+            remove ds;
+            return;
+        }
+        ds.exec("create table " + table + " (n bigint, s varchar(100))");
+        ds.commit();
+    }
+
+    globalTearDown() {
+        if (ds) {
+            ds.rollback();
+            ds.exec("drop table " + table);
+            ds.commit();
+            ds.close();
+        }
+    }
+
+    setUp() {
+        if (!ds) {
+            testSkip("QORE_DB_CONNSTR_ODBC does not give a PostgreSQL connection with UTF-8");
+        }
+    }
+
+    tearDown() {
+        if (ds) {
+            ds.rollback();
+        }
+    }
+
+    #! returns the character encoding of a datasource
+    private static string get_character_encoding(Datasource ds) {
+        return ds.getOSEncoding() ?? "";
+    }
+
+    selectTest() {
+        foreach hash<auto> i in (Texts.pairIterator()) {
+            assertEq({"n": (Number,)}, ds.select(sprintf("/* %s */ select %d as n where 1 = 1", i.value, Number)),
+                i.key + ": at the start");
+            assertEq({"s": (i.value,), "n": (Number,)}, ds.select(sprintf("select '%s' as s, %d as n", i.value,
+                Number) + " where 10 = 10"), i.key + ": in the middle");
+            # a shorter text would give a shorter number
+            auto n = ds.selectRow(sprintf("/* %s */ select %d", i.value, Number)).firstValue();
+            assertEq(Number, n, i.key + ": a number at the end");
+        }
+    }
+
+    selectMethodsTest() {
+        foreach hash<auto> i in (Texts.pairIterator()) {
+            string sql = sprintf("select '%s' as s, 5 as n where %%v = %d", i.value, Number);
+            assertEq({"s": (i.value,), "n": (5,)}, ds.select(sql, Number), i.key);
+            assertEq(({"s": i.value, "n": 5},), ds.selectRows(sql, Number), i.key);
+            assertEq({"s": i.value, "n": 5}, ds.selectRow(sql, Number), i.key);
+        }
+    }
+
+    execTest() {
+        foreach hash<auto> i in (Texts.pairIterator()) {
+            ds.exec("delete from " + table);
+            assertEq(1, ds.exec(sprintf("insert into %s (s, n) values ('%s', 1)", table, i.value)), i.key);
+            assertEq(1, ds.execRaw(sprintf("insert into %s (s, n) values ('%s', 12)", table, i.value)), i.key);
+            assertEq(1, ds.exec(sprintf("insert into %s (n, s) values (%%v, '%s')", table, i.value), 123), i.key);
+            # a shorter text would update the row with the shorter number
+            assertEq(1, ds.exec(sprintf("update %s set s = '%s' || s where n = 123", table, i.value)), i.key);
+            assertEq({"n": (1, 12, 123), "s": (i.value, i.value, i.value + i.value)},
+                ds.select("select n, s from " + table + " order by n"), i.key);
+        }
+    }
+
+    arrayTest() {
+        foreach hash<auto> i in (Texts.pairIterator()) {
+            ds.exec("delete from " + table);
+            ds.exec(sprintf("insert into %s (s, n) values ('%s', %%v)", table, i.value), (1, 2, 3));
+            assertEq({"n": (1, 2, 3), "s": (i.value, i.value, i.value)},
+                ds.select("select n, s from " + table + " order by n"), i.key);
+        }
+    }
+
+    preparedTest() {
+        foreach hash<auto> i in (Texts.pairIterator()) {
+            SQLStatement stmt(ds);
+            on_exit stmt.close();
+            stmt.prepare(sprintf("select '%s' as s, n from (values (1), (12), (123)) t (n) where %%v = 1 and n = 123",
+                i.value));
+            # twice, as the text is prepared once
+            for (int run = 0; run < 2; ++run) {
+                stmt.bindArgs((1,));
+                stmt.exec();
+                assertEq(({"s": i.value, "n": 123},), stmt.fetchRows(), i.key);
+            }
+        }
+    }
+
+    endTest() {
+        foreach hash<auto> i in (Texts.pairIterator()) {
+            assertEq(i.value, ds.selectRow(sprintf("select '%s'", i.value)).firstValue(), i.key);
+            assertEq(5, ds.selectRow(sprintf("select 5 as n -- %s", i.value)).n, i.key);
+        }
+    }
+
+    encodingTest() {
+        # the text has one byte per character here, and more in the encoding of the connection
+        string sql = convert_encoding(sprintf("select 'éàü' as s, %d as n", Number), "ISO-8859-1");
+        assertEq({"s": "éàü", "n": Number}, ds.selectRow(sql));
+        sql = convert_encoding(sprintf("select 'é€' as s, %d as n", Number), "UTF-16LE");
+        assertEq({"s": "é€", "n": Number}, ds.selectRow(sql));
+    }
+}

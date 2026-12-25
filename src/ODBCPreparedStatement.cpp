@@ -68,7 +68,10 @@ int ODBCPreparedStatement::prepare(const QoreString& qstr, const QoreListNode* a
         bindArgs = args->listRefSelf();
     }
 
-    SQLINTEGER textLen = str->length();
+    SQLINTEGER textLen;
+    if (getTextLength(**str, textLen, xsink)) {
+        return -1;
+    }
     SQLRETURN ret = SQLPrepareA(stmt, reinterpret_cast<SQLCHAR*>(const_cast<char*>(str->c_str())), textLen);
     if (!SQL_SUCCEEDED(ret)) { // error
         handleStmtError("ODBC-PREPARE-ERROR", "error occured when preparing the SQL statement", xsink);

@@ -64,6 +64,8 @@ namespace Qore::odbc;
 const ODBCT_SLONG = SQL_C_SLONG;
 
 //! Defines a bind for the ODBC's \c SQL_C_ULONG type.
+/** The parameter is declared to the database as \c SQL_INTEGER, so the database can refuse values above 2147483647.
+*/
 const ODBCT_ULONG = SQL_C_ULONG;
 
 //! Defines a bind for the ODBC's \c SQL_C_SSHORT type.

@@ -4,6 +4,21 @@
 
     @tableofcontents
 
+    @section odbcv2_1_1 odbc Driver Version 2.1.1
+
+    - SQL text with characters of more than one byte reached the database without its last bytes, so that a statement
+      failed or, when the shorter text was valid as well, had another meaning; the driver now gets its whole length
+      (<a href="https://github.com/qoretechnologies/qore/issues/10116">issue 10116</a>); a text that is longer than the
+      ODBC API can take raises \c ODBC-STATEMENT-LENGTH-ERROR
+    - a \c SQL_GUID column was returned without one of its bytes and without the zeros at the start of its parts, so that
+      different GUIDs could give the same text; the text now has all 36 characters
+      (<a href="https://github.com/qoretechnologies/qore/issues/10119">issue 10119</a>)
+    - the error for an integer that does not fit its @ref Qore::odbc::odbc_bind() "odbc_bind()" type now also gives the
+      range of the type, and names the right value for a list of \c ODBCT_USHORT values
+    - a value that does not fit in 32 bits raises an error with \c ODBCT_SLONG; before, another number was bound where
+      the C type \c long has 64 bits
+      (<a href="https://github.com/qoretechnologies/qore/issues/10120">issue 10120</a>)
+
     @section odbcv2_1_0 odbc Driver Version 2.1.0
 
     - With Qore 3.0 or later in autocommit mode, a successful standalone call to

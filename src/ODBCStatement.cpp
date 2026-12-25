@@ -30,6 +30,7 @@
 
 #include <cctype>
 #include <climits>
+#include <cstdint>
 
 #if defined(QDBI_METHOD_SELECT_COLUMNAR) || defined(QDBI_METHOD_STMT_FETCH_COLUMNAR)
 #include <qore/QoreBufferNode.h>
@@ -46,6 +47,13 @@
 namespace odbc {
 
 namespace {
+
+//! raises the exception for an integer that is out of the range of its bind type; returns -1
+int raiseRangeError(ExceptionSink* xsink, const char* type, int64 n, int64 min, int64 max) {
+    xsink->raiseException("ODBC-BIND-ERROR", "integer value " QLLD " does not fit the limits of %s odbc_bind (" QLLD
+        " to " QLLD ")", n, type, min, max);
+    return -1;
+}
 //! Collects the results of an execution that returned more than one result (see ODBCStatement::getAllResults())
 class ODBCResultCollector {
 public:
@@ -1101,8 +1109,22 @@ int ODBCStatement::exec(const QoreString* qstr, const QoreListNode* args, Except
         }
     }
 
-    SQLINTEGER textLen = str->length();
+    SQLINTEGER textLen;
+    if (getTextLength(**str, textLen, xsink)) {
+        return -1;
+    }
     return execIntern(str->c_str(), textLen, xsink);
+}
+
+int ODBCStatement::getTextLength(const QoreString& str, SQLINTEGER& len, ExceptionSink* xsink) {
+    size_t size = str.strlen();
+    if (size > static_cast<size_t>(INT32_MAX)) {
+        xsink->raiseException("ODBC-STATEMENT-LENGTH-ERROR", "the SQL text has " QLLD " bytes; the ODBC driver takes "
+            "at most " QLLD, static_cast<int64>(size), static_cast<int64>(INT32_MAX));
+        return -1;
+    }
+    len = static_cast<SQLINTEGER>(size);
+    return 0;
 }
 
 int ODBCStatement::exec(const QoreString* qstr, ExceptionSink* xsink) {
@@ -1114,7 +1136,10 @@ int ODBCStatement::exec(const QoreString* qstr, ExceptionSink* xsink) {
         return -1;
     }
 
-    SQLINTEGER textLen = str->length();
+    SQLINTEGER textLen;
+    if (getTextLength(**str, textLen, xsink)) {
+        return -1;
+    }
     return execIntern(str->c_str(), textLen, xsink);
 }
 
@@ -1675,13 +1700,13 @@ int ODBCStatement::parse(QoreString* str, const QoreListNode* args, ExceptionSin
                     continue;
                 }
                 if ((*p) != 'v') {
-                    xsink->raiseException("ODBC-PARSE-ERROR", "invalid value specification (expecting '%v' or '%%d', "
+                    xsink->raiseException("ODBC-PARSE-ERROR", "invalid value specification (expecting '%%v' or '%%d', "
                         "got %%%c)", *p);
                     return -1;
                 }
                 p++;
                 if (isalpha(*p)) {
-                    xsink->raiseException("ODBC-PARSE-ERROR", "invalid value specification (expecting '%v' or '%%d', "
+                    xsink->raiseException("ODBC-PARSE-ERROR", "invalid value specification (expecting '%%v' or '%%d', "
                         "got %%v%c*)", *p);
                     return -1;
                 }
@@ -2565,10 +2590,8 @@ int ODBCStatement::bindTypeSLong(int column, QoreValue arg, SQLRETURN& ret, Exce
         return -1;
     }
     int64 n = arg.getAsBigInt();
-    if (n < static_cast<int64>(LONG_MIN) || n > static_cast<int64>(LONG_MAX)) {
-        xsink->raiseException("ODBC-BIND-ERROR", "integer value %ld does not fit the limits of ODBCT_SLONG odbc_bind",
-            n);
-        return -1;
+    if (n < static_cast<int64>(INT32_MIN) || n > static_cast<int64>(INT32_MAX)) {
+        return raiseRangeError(xsink, "ODBCT_SLONG", n, INT32_MIN, INT32_MAX);
     }
 
     int32_t* ival = paramHolder.addInt32(static_cast<int32_t>(n));
@@ -2585,10 +2608,7 @@ int ODBCStatement::bindTypeULong(int column, QoreValue arg, SQLRETURN& ret, Exce
     }
     int64 n = arg.getAsBigInt();
     if (n < 0 || n > static_cast<int64>(UINT_MAX)) {
-        xsink->raiseException("ODBC-BIND-ERROR", "integer value " QLLD " does not fit the limits of ODBCT_ULONG "
-            "odbc_bind",
-            n);
-        return -1;
+        return raiseRangeError(xsink, "ODBCT_ULONG", n, 0, UINT_MAX);
     }
 
     uint32_t* ival = paramHolder.addUint32(static_cast<uint32_t>(n));
@@ -2605,9 +2625,7 @@ int ODBCStatement::bindTypeSShort(int column, QoreValue arg, SQLRETURN& ret, Exc
     }
     int64 n = arg.getAsBigInt();
     if (n < static_cast<int64>(SHRT_MIN) || n > static_cast<int64>(SHRT_MAX)) {
-        xsink->raiseException("ODBC-BIND-ERROR", "integer value %ld does not fit the limits of ODBCT_SSHORT "
-            "odbc_bind", n);
-        return -1;
+        return raiseRangeError(xsink, "ODBCT_SSHORT", n, SHRT_MIN, SHRT_MAX);
     }
 
     int16_t* ival = paramHolder.addInt16(static_cast<int16_t>(n));
@@ -2624,9 +2642,7 @@ int ODBCStatement::bindTypeUShort(int column, QoreValue arg, SQLRETURN& ret, Exc
     }
     int64 n = arg.getAsBigInt();
     if (n < 0 || n > static_cast<int64>(USHRT_MAX)) {
-        xsink->raiseException("ODBC-BIND-ERROR", "integer value %ld does not fit the limits of ODBCT_USHORT "
-            "odbc_bind", n);
-        return -1;
+        return raiseRangeError(xsink, "ODBCT_USHORT", n, 0, USHRT_MAX);
     }
 
     uint16_t* ival = paramHolder.addUint16(static_cast<uint16_t>(n));
@@ -2643,9 +2659,7 @@ int ODBCStatement::bindTypeSTinyint(int column, QoreValue arg, SQLRETURN& ret, E
     }
     int64 n = arg.getAsBigInt();
     if (n < static_cast<int64>(SCHAR_MIN) || n > static_cast<int64>(SCHAR_MAX)) {
-        xsink->raiseException("ODBC-BIND-ERROR", "integer value %ld does not fit the limits of ODBCT_STINYINT "
-            "odbc_bind", n);
-        return -1;
+        return raiseRangeError(xsink, "ODBCT_STINYINT", n, SCHAR_MIN, SCHAR_MAX);
     }
 
     int8_t* ival = paramHolder.addInt8(static_cast<int8_t>(n));
@@ -2662,9 +2676,7 @@ int ODBCStatement::bindTypeUTinyint(int column, QoreValue arg, SQLRETURN& ret, E
     }
     int64 n = arg.getAsBigInt();
     if (n < 0 || n > static_cast<int64>(UCHAR_MAX)) {
-        xsink->raiseException("ODBC-BIND-ERROR", "integer value %ld does not fit the limits of ODBCT_UTINYINT "
-            "odbc_bind", n);
-        return -1;
+        return raiseRangeError(xsink, "ODBCT_UTINYINT", n, 0, UCHAR_MAX);
     }
 
     uint16_t* ival = paramHolder.addUint16(static_cast<uint16_t>(n));
@@ -3005,19 +3017,15 @@ int ODBCStatement::bindTypeSLongArray(int column, QoreValue arg, SQLRETURN& ret,
         }
         for (size_t i = 0; i < arraySize; i++) {
             int64 n = lst->retrieveEntry(i).getAsBigInt();
-            if (n < static_cast<int64>(LONG_MIN) || n > static_cast<int64>(LONG_MAX)) {
-                xsink->raiseException("ODBC-BIND-ERROR", "integer value " QLLD " does not fit the limits of "
-                    "ODBCT_SLONG odbc_bind", n);
-                return -1;
+            if (n < static_cast<int64>(INT32_MIN) || n > static_cast<int64>(INT32_MAX)) {
+                return raiseRangeError(xsink, "ODBCT_SLONG", n, INT32_MIN, INT32_MAX);
             }
             array[i] = static_cast<int32_t>(n);
         }
     } else if (argtype == NT_INT) {
         int64 n = arg.getAsBigInt();
-        if (n < static_cast<int64>(LONG_MIN) || n > static_cast<int64>(LONG_MAX)) {
-            xsink->raiseException("ODBC-BIND-ERROR", "integer value " QLLD " does not fit the limits of "
-                "ODBCT_SLONG odbc_bind", n);
-            return -1;
+        if (n < static_cast<int64>(INT32_MIN) || n > static_cast<int64>(INT32_MAX)) {
+            return raiseRangeError(xsink, "ODBCT_SLONG", n, INT32_MIN, INT32_MAX);
         }
 
         for (size_t i = 0; i < arraySize; i++)
@@ -3050,18 +3058,14 @@ int ODBCStatement::bindTypeULongArray(int column, QoreValue arg, SQLRETURN& ret,
         for (size_t i = 0; i < arraySize; i++) {
             int64 n = lst->retrieveEntry(i).getAsBigInt();
             if (n < 0 || n > static_cast<int64>(UINT_MAX)) {
-                xsink->raiseException("ODBC-BIND-ERROR", "integer value " QLLD " does not fit the limits of "
-                    "ODBCT_ULONG odbc_bind", n);
-                return -1;
+                return raiseRangeError(xsink, "ODBCT_ULONG", n, 0, UINT_MAX);
             }
             array[i] = static_cast<uint32_t>(n);
         }
     } else if (argtype == NT_INT) {
         int64 n = arg.getAsBigInt();
         if (n < 0 || n > static_cast<int64>(UINT_MAX)) {
-            xsink->raiseException("ODBC-BIND-ERROR", "integer value " QLLD " does not fit the limits of ODBCT_ULONG "
-                "odbc_bind", n);
-            return -1;
+            return raiseRangeError(xsink, "ODBCT_ULONG", n, 0, UINT_MAX);
         }
 
         for (size_t i = 0; i < arraySize; i++)
@@ -3094,18 +3098,14 @@ int ODBCStatement::bindTypeSShortArray(int column, QoreValue arg, SQLRETURN& ret
         for (size_t i = 0; i < arraySize; i++) {
             int64 n = lst->retrieveEntry(i).getAsBigInt();
             if (n < static_cast<int64>(SHRT_MIN) || n > static_cast<int64>(SHRT_MAX)) {
-                xsink->raiseException("ODBC-BIND-ERROR", "integer value " QLLD " does not fit the limits of "
-                    "ODBCT_SSHORT odbc_bind", n);
-                return -1;
+                return raiseRangeError(xsink, "ODBCT_SSHORT", n, SHRT_MIN, SHRT_MAX);
             }
             array[i] = static_cast<int16_t>(n);
         }
     } else if (argtype == NT_INT) {
         int64 n = arg.getAsBigInt();
         if (n < static_cast<int64>(SHRT_MIN) || n > static_cast<int64>(SHRT_MAX)) {
-            xsink->raiseException("ODBC-BIND-ERROR", "integer value " QLLD " does not fit the limits of ODBCT_SSHORT "
-                "odbc_bind", n);
-            return -1;
+            return raiseRangeError(xsink, "ODBCT_SSHORT", n, SHRT_MIN, SHRT_MAX);
         }
 
         for (size_t i = 0; i < arraySize; i++)
@@ -3138,18 +3138,14 @@ int ODBCStatement::bindTypeUShortArray(int column, QoreValue arg, SQLRETURN& ret
         for (size_t i = 0; i < arraySize; i++) {
             int64 n = lst->retrieveEntry(i).getAsBigInt();
             if (n < 0 || n > static_cast<int64>(USHRT_MAX)) {
-                xsink->raiseException("ODBC-BIND-ERROR", "integer value %ld " QLLD " does not fit the limits of "
-                    "ODBCT_USHORT odbc_bind", n);
-                return -1;
+                return raiseRangeError(xsink, "ODBCT_USHORT", n, 0, USHRT_MAX);
             }
             array[i] = static_cast<uint16_t>(n);
         }
     } else if (argtype == NT_INT) {
         int64 n = arg.getAsBigInt();
         if (n < 0 || n > static_cast<int64>(USHRT_MAX)) {
-            xsink->raiseException("ODBC-BIND-ERROR", "integer value " QLLD " does not fit the limits of ODBCT_USHORT "
-                "odbc_bind", n);
-            return -1;
+            return raiseRangeError(xsink, "ODBCT_USHORT", n, 0, USHRT_MAX);
         }
 
         for (size_t i = 0; i < arraySize; i++)
@@ -3182,18 +3178,14 @@ int ODBCStatement::bindTypeSTinyintArray(int column, QoreValue arg, SQLRETURN& r
         for (size_t i = 0; i < arraySize; i++) {
             int64 n = lst->retrieveEntry(i).getAsBigInt();
             if (n < static_cast<int64>(SCHAR_MIN) || n > static_cast<int64>(SCHAR_MAX)) {
-                xsink->raiseException("ODBC-BIND-ERROR", "integer value " QLLD " does not fit the limits of "
-                    "ODBCT_STINYINT odbc_bind", n);
-                return -1;
+                return raiseRangeError(xsink, "ODBCT_STINYINT", n, SCHAR_MIN, SCHAR_MAX);
             }
             array[i] = static_cast<int8_t>(n);
         }
     } else if (argtype == NT_INT) {
         int64 n = arg.getAsBigInt();
         if (n < static_cast<int64>(SCHAR_MIN) || n > static_cast<int64>(SCHAR_MAX)) {
-            xsink->raiseException("ODBC-BIND-ERROR", "integer value " QLLD " does not fit the limits of "
-                "ODBCT_STINYINT odbc_bind", n);
-            return -1;
+            return raiseRangeError(xsink, "ODBCT_STINYINT", n, SCHAR_MIN, SCHAR_MAX);
         }
 
         for (size_t i = 0; i < arraySize; i++)
@@ -3228,18 +3220,14 @@ int ODBCStatement::bindTypeUTinyintArray(int column, QoreValue arg, SQLRETURN& r
         for (size_t i = 0; i < arraySize; i++) {
             int64 n = lst->retrieveEntry(i).getAsBigInt();
             if (n < 0 || n > static_cast<int64>(UCHAR_MAX)) {
-                xsink->raiseException("ODBC-BIND-ERROR", "integer value " QLLD " does not fit the limits of "
-                    "ODBCT_UTINYINT odbc_bind", n);
-                return -1;
+                return raiseRangeError(xsink, "ODBCT_UTINYINT", n, 0, UCHAR_MAX);
             }
             array[i] = static_cast<uint16_t>(n);
         }
     } else if (argtype == NT_INT) {
         int64 n = arg.getAsBigInt();
         if (n < 0 || n > static_cast<int64>(UCHAR_MAX)) {
-            xsink->raiseException("ODBC-BIND-ERROR", "integer value " QLLD " does not fit the limits of "
-                "ODBCT_UTINYINT odbc_bind", n);
-            return -1;
+            return raiseRangeError(xsink, "ODBCT_UTINYINT", n, 0, UCHAR_MAX);
         }
 
         for (size_t i = 0; i < arraySize; i++)
@@ -4888,9 +4876,10 @@ QoreValue ODBCStatement::getColumnValueIntern(int column, ODBCResultColumn& rcol
             if (SQL_SUCCEEDED(ret) && (indicator != SQL_NULL_DATA)) {
                 SimpleRefHolder<QoreStringNode> s(new QoreStringNode);
                 if (*s) {
-                    s->sprintf("%x-%x-%x-%x-", val.Data1, val.Data2, val.Data3, val.Data4[0], val.Data4[1]);
-                    s->sprintf("%x%x%x%x%x%x", val.Data4[2], val.Data4[3], val.Data4[4], val.Data4[5], val.Data4[6],
-                        val.Data4[7]);
+                    s->sprintf("%08x-%04x-%04x-%02x%02x-", static_cast<unsigned>(val.Data1), val.Data2, val.Data3,
+                        val.Data4[0], val.Data4[1]);
+                    s->sprintf("%02x%02x%02x%02x%02x%02x", val.Data4[2], val.Data4[3], val.Data4[4], val.Data4[5],
+                        val.Data4[6], val.Data4[7]);
                 }
                 return s.release();
             }

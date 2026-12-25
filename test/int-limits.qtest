@@ -1,0 +1,117 @@
+#!/usr/bin/env qore
+# -*- mode: qore; indent-tabs-mode: nil -*-
+# Copyright (C) 2026 Qore Technologies, s.r.o.
+# SPDX-License-Identifier: MIT
+
+# Tests the limits of the integer types of odbc_bind() and the errors for values out of them (qore#10116).
+# Runs against PostgreSQL (psqlODBC) given in QORE_DB_CONNSTR_ODBC.
+
+%modern
+
+%requires QUnit
+
+# load the locally-built odbc binary module from the build directory
+%prepend-module-path "${SCRIPT_DIR}/../build"
+%requires odbc
+
+%exec-class IntLimitsTest
+
+class IntLimitsTest inherits QUnit::Test {
+    private {
+        *Datasource ds;
+        string table = sprintf("odbc_limits_%d_%d", getpid(), now_us() % 1000000000);
+
+        #! the integer types with their lowest and highest values
+        const Types = {
+            "ODBCT_SLONG": (ODBCT_SLONG, -2147483648, 2147483647),
+            "ODBCT_ULONG": (ODBCT_ULONG, 0, 4294967295),
+            "ODBCT_SSHORT": (ODBCT_SSHORT, -32768, 32767),
+            "ODBCT_USHORT": (ODBCT_USHORT, 0, 65535),
+            "ODBCT_STINYINT": (ODBCT_STINYINT, -128, 127),
+            "ODBCT_UTINYINT": (ODBCT_UTINYINT, 0, 255),
+        };
+    }
+
+    constructor() : QUnit::Test("ODBC integer bind limits", "1.0", \ARGV) {
+        addTestCase("errors name the value and the range", \errorTest());
+        addTestCase("the lowest and highest values", \limitTest());
+        set_return_value(main());
+    }
+
+    globalSetUp() {
+        *string connstr = ENV.QORE_DB_CONNSTR_ODBC;
+        if (!connstr) {
+            return;
+        }
+        ds = new Datasource(connstr);
+        ds.open();
+        if (ds.getDriverRealName() != "PostgreSQL") {
+            ds.close();
+            remove ds;
+            return;
+        }
+        ds.exec("create table " + table + " (id int, n bigint)");
+        ds.commit();
+    }
+
+    globalTearDown() {
+        if (ds) {
+            ds.rollback();
+            ds.exec("drop table " + table);
+            ds.commit();
+            ds.close();
+        }
+    }
+
+    setUp() {
+        if (!ds) {
+            testSkip("QORE_DB_CONNSTR_ODBC does not give a PostgreSQL connection");
+        }
+    }
+
+    tearDown() {
+        if (ds) {
+            ds.rollback();
+        }
+    }
+
+    #! returns the text of the error for an insert, or an empty string if there is none
+    private string insertError(auto ids, auto value) {
+        try {
+            ds.exec("insert into " + table + " values (%v, %v)", ids, value);
+        } catch (hash<ExceptionInfo> ex) {
+            ds.rollback();
+            return ex.err + ": " + ex.desc;
+        }
+        return "";
+    }
+
+    errorTest() {
+        foreach hash<auto> i in (Types.pairIterator()) {
+            (int type, int min, int max) = i.value;
+            foreach int n in (min - 1, max + 1) {
+                string expected = sprintf("ODBC-BIND-ERROR: integer value %d does not fit the limits of %s odbc_bind "
+                    "(%d to %d)", n, i.key, min, max);
+                assertEq(expected, insertError(1, odbc_bind(type, n)), i.key + ": one row");
+                assertEq(expected, insertError((1, 2), odbc_bind(type, n)), i.key + ": one value for an array");
+                assertEq(expected, insertError((1, 2), odbc_bind(type, (max, n))), i.key + ": a list");
+            }
+        }
+        assertEq(0, ds.selectRow("select count(1) as c from " + table).c);
+    }
+
+    limitTest() {
+        foreach hash<auto> i in (Types.pairIterator()) {
+            (int type, int min, int max) = i.value;
+            # the module declares 32-bit unsigned values as signed ones to the database
+            if (type == ODBCT_ULONG) {
+                max = 2147483647;
+            }
+            ds.exec("insert into " + table + " values (1, %v)", odbc_bind(type, min));
+            ds.exec("insert into " + table + " values (2, %v)", odbc_bind(type, max));
+            ds.exec("insert into " + table + " values (%v, %v)", (3, 4), odbc_bind(type, (min, max)));
+            assertEq({"n": (min, max, min, max)}, ds.select("select n from " + table + " order by id"), i.key);
+            ds.rollback();
+        }
+    }
+}
