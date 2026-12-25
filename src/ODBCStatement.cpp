@@ -1684,13 +1684,13 @@ int ODBCStatement::parse(QoreString* str, const QoreListNode* args, ExceptionSin
                     continue;
                 }
                 if ((*p) != 'v') {
-                    xsink->raiseException("ODBC-PARSE-ERROR", "invalid value specification (expecting '%v' or '%%d', "
+                    xsink->raiseException("ODBC-PARSE-ERROR", "invalid value specification (expecting '%%v' or '%%d', "
                         "got %%%c)", *p);
                     return -1;
                 }
                 p++;
                 if (isalpha(*p)) {
-                    xsink->raiseException("ODBC-PARSE-ERROR", "invalid value specification (expecting '%v' or '%%d', "
+                    xsink->raiseException("ODBC-PARSE-ERROR", "invalid value specification (expecting '%%v' or '%%d', "
                         "got %%v%c*)", *p);
                     return -1;
                 }
