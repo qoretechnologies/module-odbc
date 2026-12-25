@@ -221,10 +221,6 @@ static QoreValue odbc_execRaw(Datasource* ds, const QoreString* qstr, ExceptionS
     return conn->execRaw(qstr, xsink);
 }
 
-static int odbc_begin_transaction(Datasource* ds, ExceptionSink* xsink) {
-    return 0;
-}
-
 static int odbc_commit(Datasource* ds, ExceptionSink* xsink) {
     odbc::ODBCConnection* conn = static_cast<odbc::ODBCConnection*>(ds->getPrivateData());
     if (!conn) {
@@ -452,7 +448,8 @@ static void odbc_module_init(QoreModuleInitContext& ctx, ExceptionSink& xsink) {
     methods.add(QDBI_METHOD_EXECRAW, odbc_execRaw);
     methods.add(QDBI_METHOD_COMMIT, odbc_commit);
     methods.add(QDBI_METHOD_ROLLBACK, odbc_rollback);
-    methods.add(QDBI_METHOD_BEGIN_TRANSACTION, odbc_begin_transaction);
+    // SQL_AUTOCOMMIT_OFF starts transactions implicitly. With no begin method Qore calls
+    // odbc_commit() after each Datasource operation in autocommit mode (qore#10020).
     methods.add(QDBI_METHOD_GET_CLIENT_VERSION, odbc_get_client_version);
     methods.add(QDBI_METHOD_GET_SERVER_VERSION, odbc_get_server_version);
     methods.add(QDBI_METHOD_GET_DRIVER_REAL_NAME, odbc_get_driver_real_name);

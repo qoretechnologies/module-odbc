@@ -42,4 +42,14 @@
     and \c buffer<float64> values. Safe \c SQL_NUMERIC and \c SQL_DECIMAL
     columns with precision up to 38 are returned as \c buffer<decimal128> when
     numeric results are not configured as strings.
+
+    @section odbc_autocommit Autocommit
+
+    The driver keeps ODBC automatic commits disabled. With autocommit enabled on a Datasource, Qore 3.0
+    or later commits a successful standalone direct call and rolls back a failed one, including any rows
+    already written by an array operation.
+
+    If a transaction is already open, direct calls join it. A read, a write or an error leaves the transaction
+    open for its owner to commit or roll back. For example, closing a SQLStatement after executing it leaves
+    its transaction open. Call SQLStatement::commit() or SQLStatement::rollback() to end it.
 */
