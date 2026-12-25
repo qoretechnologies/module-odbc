@@ -12,6 +12,8 @@
     - a \c SQL_GUID column was returned without one of its bytes and without the zeros at the start of its parts, so that
       different GUIDs could give the same text; the text now has all 36 characters
       (<a href="https://github.com/qoretechnologies/qore/issues/10119">issue 10119</a>)
+    - the error for an integer that does not fit its @ref Qore::odbc::odbc_bind() "odbc_bind()" type now also gives the
+      range of the type, and names the right value for a list of \c ODBCT_USHORT values
 
     @section odbcv2_1_0 odbc Driver Version 2.1.0
 
