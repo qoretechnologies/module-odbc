@@ -42,6 +42,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstring>
+#include <limits>
 #include <string>
 #include <utility>
 #include <vector>
@@ -67,6 +68,15 @@ static inline std::string trim(const std::string& s) {
         return std::string();
     }
     return s.substr(b, s.find_last_not_of(" \t") - b + 1);
+}
+
+//! returns true if a parameter of type \a T can take the length of a text in bytes
+/** An ODBC function with a shorter or signed length would otherwise get another length than the text has, and the
+    driver would read another text
+*/
+template <typename T>
+static constexpr bool length_fits(size_t len) {
+    return len <= static_cast<size_t>(std::numeric_limits<T>::max());
 }
 
 //! returns the value in braces, with any '}' doubled
@@ -97,7 +107,13 @@ static inline std::string quote_value(const std::string& v) {
 }
 
 //! parses a connection string: <tt>key=value;...</tt>, a value in braces can contain ';' (and "}}" for '}')
-static inline bool parse_connection_string(const std::string& s, std::vector<keyval_t>& kv, std::string& err) {
+/** @param s the connection string
+    @param kv the keys (in upper case) and values are added here
+    @param err the reason if the return value is false
+    @param braced if not nullptr, true is added for each value that was given in braces, false for each other one
+*/
+static inline bool parse_connection_string(const std::string& s, std::vector<keyval_t>& kv, std::string& err,
+        std::vector<bool>* braced = nullptr) {
     size_t i = 0;
     while (i < s.size()) {
         size_t eq = s.find('=', i);
@@ -120,7 +136,8 @@ static inline bool parse_connection_string(const std::string& s, std::vector<key
             ++i;
         }
         std::string value;
-        if (i < s.size() && s[i] == '{') {
+        bool in_braces = i < s.size() && s[i] == '{';
+        if (in_braces) {
             ++i;
             bool closed = false;
             while (i < s.size()) {
@@ -156,6 +173,9 @@ static inline bool parse_connection_string(const std::string& s, std::vector<key
             ++i;
         }
         kv.emplace_back(key, value);
+        if (braced) {
+            braced->push_back(in_braces);
+        }
     }
     return true;
 }

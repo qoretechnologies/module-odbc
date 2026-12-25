@@ -1,0 +1,86 @@
+#!/usr/bin/env qore
+# Copyright 2026 Qore Technologies, s.r.o.; SPDX-License-Identifier: MIT
+%modern
+%requires QUnit
+%prepend-module-path "${SCRIPT_DIR}/../../build"
+%requires odbc
+%exec-class ConnectionLengthTest
+
+# run-connection-length.py runs this with a stand-in for SQLDriverConnect() and checks the lengths that it gets
+class ConnectionLengthTest inherits QUnit::Test {
+    public {
+        const Limit = 32767;
+        const Start = "DRIVER=unused;APP=";
+    }
+
+    constructor() : Test("ODBC connection string length", "1.0", \ARGV) {
+        addTestCase("a connection string is refused if it is longer than the driver manager can take", \check());
+        addTestCase("the server and the address that the module adds for a sandbox count as well", \sandboxed());
+        set_return_value(main());
+    }
+
+    check() {
+        # at the limit: it goes on, and the stand-in refuses it
+        open("ODBC-CONNECTION-ERROR", Start + strmul("a", Limit - Start.size()));
+        # above it: refused before
+        foreach int more in (1, 2) {
+            string desc = open("ODBC-CONNECTION-STRING-ERROR", Start + strmul("a", Limit + more - Start.size()));
+            assertEq(sprintf("the ODBC connection string has %d bytes; the limit is %d", Limit + more, Limit), desc);
+        }
+        # the length is in bytes
+        open("ODBC-CONNECTION-STRING-ERROR", Start + strmul("\u00e9", Limit / 2));
+        # the login counts as well: it is there by two names each
+        string text = Start + strmul("a", Limit - 40 - Start.size()) + ";";
+        open("ODBC-CONNECTION-ERROR", text, {"user": "u", "pass": "p"});
+        assertEq(-1, open("ODBC-CONNECTION-STRING-ERROR", text, {"user": "u", "pass": "planted-login"})
+            .find("planted"));
+        # also in the name of the database
+        open("ODBC-CONNECTION-STRING-ERROR", NOTHING, {"db": text + strmul("b", 40)});
+    }
+
+    #! A connection that was checked for a sandbox gets the server and the checked address in front of its text
+    /** The driver is defined in the odbcinst.ini of the runner and known by the name of its library, which is not loaded.
+        The module writes the text again, with the driver's name in braces.
+    */
+    sandboxed() {
+        Program p(PO_NEW_STYLE);
+        p.parse("*string sub open(string db) {
+    try {
+        Datasource ds({\"type\": \"odbc\", \"db\": db});
+        ds.open();
+    } catch (hash<ExceptionInfo> ex) {
+        return ex.err + \": \" + ex.desc;
+    }
+}", "sandboxed");
+        SandboxManager sm();
+        sm.setNetworkDefaultPolicy(True);
+%ifdef HAVE_SANDBOX_RAW_DATASOURCE_POLICY
+        sm.setRawDatasourcePolicy(True);
+%endif
+        p.setSandboxManager(sm);
+        string start = "DRIVER=PostgreSQL;Servername=127.0.0.1;Port=1;ConnSettings=";
+        int added = "{}PQOPT={hostaddr=127.0.0.1};".size();
+        code text = string sub (int size) {
+            return start + strmul("a", size - start.size() - 1) + ";";
+        };
+        # with what is added at the limit: it goes on, and the stand-in refuses it
+        assertRegex("^ODBC-CONNECTION-ERROR", p.callFunction("open", text(Limit - added)));
+        # the text itself is within the limit
+        foreach int size in (Limit - added + 1, Limit) {
+            assertEq(sprintf("ODBC-CONNECTION-STRING-ERROR: the ODBC connection string has %d bytes; the limit is %d",
+                size + added, Limit), p.callFunction("open", text(size)));
+        }
+    }
+
+    private string open(string err, *string conn, *hash<auto> login) {
+        Datasource ds({"type": "odbc"} + login + (conn ? {"options": {"conn": conn}} : NOTHING));
+        try {
+            ds.open();
+        } catch (hash<ExceptionInfo> ex) {
+            assertEq(err, ex.err, ex.desc.substr(0, 200));
+            return ex.desc;
+        }
+        fail("opened");
+        return "";
+    }
+}

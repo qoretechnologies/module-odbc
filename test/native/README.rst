@@ -46,6 +46,14 @@ any configured database::
     export QORE_DB_CONNSTR_ODBC='odbc:database connection string'
     python3 -B -W error test/native/run-driver-faults.py "$QORE_ODBC_BINARY_MODULE"
 
+Connection string length
+------------------------
+
+``python3 test/native/run-connection-length.py build-debug/odbc-api-$(qore --latest-module-api).qmod``
+checks that a connection string of more than 32767 bytes is refused before it is given to the driver manager.
+``SQLDriverConnect()`` is a stand-in that shows the length that it gets, so no driver is loaded. ``--valgrind``
+runs it under Memcheck.
+
 Connection option failures
 --------------------------
 
@@ -54,3 +62,10 @@ checks rejected and coerced transaction/timeout attributes before network access
 including zero and the maximum unsigned 32-bit timeout. ``--valgrind`` runs each
 case under Memcheck. The interposer is private to each subprocess. See
 ``patches/README.rst`` for native psqlODBC connection fixes and their failover test.
+
+Connection strings
+------------------
+
+``python3 test/native/run-connection-string.py build-debug/odbc-api-$(qore --latest-module-api).qmod`` checks the
+connection string that the module gives to the driver manager, for connections of sandboxed code and others. The
+interposer ``connection-string.cpp`` writes it to a file and refuses the connection, so no driver is needed.
