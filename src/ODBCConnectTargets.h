@@ -988,9 +988,9 @@ static inline int checked_connection_string(const QoreString& conn_str, const Qo
     // the destination is determined again (odbc.ini could have changed) and must be the checked one
     QoreValue v = checked->size() == 1 ? checked->retrieveEntry(0) : QoreValue();
     const QoreHashNode* h = v.getType() == NT_HASH ? v.get<const QoreHashNode>() : nullptr;
-    QoreValue host = h ? h->getKeyValue("host") : QoreValue();
+    QoreStringDataHelper host(h ? h->getKeyValue("host") : QoreValue());
     QoreValue addrs = h ? h->getKeyValue("addresses") : QoreValue();
-    if (host.getType() != NT_STRING || host.get<const QoreStringNode>()->compare(t.host.c_str())
+    if (host != t.host
             || h->getKeyValue("port").getAsBigInt() != t.port || addrs.getType() != NT_LIST
             || addrs.get<const QoreListNode>()->retrieveEntry(0).getType() != NT_STRING) {
         xsink->raiseException("NETWORK-ACCESS-DENIED", "the destination of the ODBC connection changed after it "
@@ -999,9 +999,9 @@ static inline int checked_connection_string(const QoreString& conn_str, const Qo
     }
     std::string addr;
     for (ConstListIterator li(addrs.get<const QoreListNode>()); addr.empty() && li.next();) {
-        QoreValue a = li.getValue();
-        if (a.getType() == NT_STRING && ck.accepts(a.get<const QoreStringNode>()->c_str())) {
-            addr = a.get<const QoreStringNode>()->c_str();
+        QoreStringDataHelper a(li.getValue());
+        if (a && ck.accepts(a.c_str())) {
+            addr = a.c_str();
         }
     }
     if (addr.empty()) {
