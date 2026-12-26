@@ -1,0 +1,864 @@
+#!/usr/bin/env qore
+# -*- mode: qore; indent-tabs-mode: nil -*-
+# Copyright (C) 2026 Qore Technologies, s.r.o.
+# SPDX-License-Identifier: MIT
+
+# An ODBC driver completes a login with the user name and password of a DSN and with values that its client library
+# finds in the environment and the files of the process; a connection that sandboxed code has configured, or that has
+# the no-process-defaults option, has only the login of its datasource.  The drivers connect to listeners of this test,
+# which record what arrives: no server and no login of the environment is used, and all values are invented.
+#
+# The cases need the ODBC driver of PostgreSQL or MariaDB; they skip without it.  The connection strings for these and
+# the other drivers are tested without a driver in native/connection-string.qtest.
+
+%modern
+%no-child-restrictions
+%prepend-module-path "${SCRIPT_DIR}/../build"
+%requires QUnit
+%requires FsUtil
+%requires odbc
+%exec-class OdbcProcessDefaultsTest
+
+#! an invented certificate
+const Certificate = "-----BEGIN CERTIFICATE-----
+MIIBbDCCAROgAwIBAgIBATAKBggqhkjOPQQDAjAcMRowGAYDVQQDDBFwbGFudGVk
+LWF1dGhvcml0eTAgFw0yNjEyMjUxNjI0MDdaGA8yMTI1MDcxOTE2MjQwN1owHjEc
+MBoGA1UEAwwTcGxhbnRlZC1jZXJ0aWZpY2F0ZTBZMBMGByqGSM49AgEGCCqGSM49
+AwEHA0IABNkkJPIRcbnx8Z01JYeFD7ZSviov5pOWB0zY7fSuIK+zAzx10hSOzmC1
+VjGaFtkBoQn0/dyp5rxBr7K5meHRDSSjQjBAMB0GA1UdDgQWBBSnxEBgk5MB31fx
+1V4lGvAz+1tYMzAfBgNVHSMEGDAWgBTp5vCheIKkBXje0gmL0QbVbyOdUTAKBggq
+hkjOPQQDAgNHADBEAiBl80vDzRxTPxKrGpyBgVBH1P6IgE7qi0yMANmjnBooUQIg
+fzJjuW87qlA/wowm7jbYk8k26CrXPjUcyiEQQzZevBI=
+-----END CERTIFICATE-----
+";
+const PrivateKey = "-----BEGIN PRIVATE KEY-----
+MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgAcntPFDeg9BulHbT
+39fXnhkU03kRzRxKo5pOXoGJb3ehRANCAATZJCTyEXG58fGdNSWHhQ+2Ur4qL+aT
+lgdM2O30riCvswM8ddIUjs5gtVYxmhbZAaEJ9P3cqea8Qa+yuZnh0Q0k
+-----END PRIVATE KEY-----
+";
+
+#! What a login sent to the listener
+hashdecl PgLogin {
+    #! the number of connections
+    int connections = 0;
+    #! the parameters of the last startup message
+    *hash<string, string> params;
+    #! the password sent, if any
+    *string password;
+    #! true if the client asked for TLS
+    bool tls = False;
+    #! true if the client sent a certificate
+    bool certificate = False;
+    #! true if the client asked for GSSAPI encryption
+    bool gss = False;
+    #! the first TLS message of the client as a hexadecimal string, if the listener reads only that
+    *string hello;
+}
+
+#! A listener on the loopback interface that speaks the start of the PostgreSQL protocol
+/** It records what the client library sends, and refuses every login after it has asked for the password.
+*/
+class PgListener {
+    public {
+        #! the port of the listener
+        int port;
+        #! the authentication request: 3 = clear text password, 7 = GSSAPI, 0 = none: the login is accepted
+        int auth = 3;
+        #! true if the listener offers TLS and asks for a certificate
+        bool tls = False;
+        #! true if the listener offers TLS, and ends the connection after the first TLS message
+        bool hello = False;
+    }
+
+    private {
+        Socket sock();
+        Counter running(1);
+        Mutex m();
+        hash<PgLogin> info();
+        bool stopped = False;
+    }
+
+    constructor(string address = "127.0.0.1", int port = 0) {
+        sock.bindINET(address, port, True);
+        self.port = sock.getSocketInfo().port;
+        sock.listen();
+        background run();
+    }
+
+    #! ends the listener
+    stop() {
+        stopped = True;
+        # wakes the accept
+        try {
+            Socket s();
+            s.connectINET("127.0.0.1", port, 5s);
+        } catch () {
+        }
+        running.waitForZero();
+        sock.close();
+    }
+
+    #! returns what was recorded since the last call
+    hash<PgLogin> take() {
+        AutoLock al(m);
+        hash<PgLogin> rv = info;
+        info = <PgLogin>{};
+        return rv;
+    }
+
+    private run() {
+        on_exit running.dec();
+        while (!stopped) {
+            Socket client = sock.accept();
+            if (stopped) {
+                break;
+            }
+            try {
+                serve(client);
+            } catch (hash<ExceptionInfo> ex) {
+                # the client ended the connection
+            }
+        }
+    }
+
+    private serve(Socket client) {
+        {
+            AutoLock al(m);
+            ++info.connections;
+        }
+        while (True) {
+            int len = client.recvi4(10s);
+            int code = client.recvi4(10s);
+            if (code == 80877103 || code == 80877104) {
+                {
+                    AutoLock al(m);
+                    if (code == 80877103) {
+                        info.tls = True;
+                    } else {
+                        info.gss = True;
+                    }
+                }
+                if (hello && code == 80877103) {
+                    client.send("S");
+                    # the header of the record ends with its length
+                    binary head = client.recvBinary(5, 10s);
+                    string text = client.recvBinary(get_byte(head, 3) * 256 + get_byte(head, 4), 10s).toHex();
+                    client.shutdown();
+                    AutoLock al(m);
+                    info.hello = text;
+                    return;
+                }
+                if (tls && code == 80877103) {
+                    client.send("S");
+                    client.setCertificate(new SSLCertificate(Certificate));
+                    client.setPrivateKey(new SSLPrivateKey(PrivateKey));
+                    client.setSslVerifyMode(SSL_VERIFY_PEER);
+                    client.acceptAllCertificates(True);
+                    client.captureRemoteCertificates(True);
+                    client.upgradeServerToSSL(10s);
+                    AutoLock al(m);
+                    info.certificate = exists client.getRemoteCertificate();
+                } else {
+                    client.send("N");
+                }
+                continue;
+            }
+            list<string> l = client.recvBinary(len - 8, 10s).toString("utf-8").split("\0");
+            hash<string, string> params;
+            for (int i = 0; i + 1 < l.size() && l[i] != ""; i += 2) {
+                params{l[i]} = l[i + 1];
+            }
+            AutoLock al(m);
+            info.params = params;
+            break;
+        }
+        client.send("R");
+        client.sendi4(8);
+        client.sendi4(auth);
+        if (auth && client.recvi1(10s) == 112) {
+            string pass = client.recvBinary(client.recvi4(10s) - 4, 10s).toString("utf-8");
+            AutoLock al(m);
+            info.password = trim(pass, "\0");
+        }
+        string err = "SFATAL\0C28P01\0Mlogin refused by the listener\0\0";
+        client.send("E");
+        client.sendi4(err.size() + 4);
+        client.send(err);
+        client.shutdown();
+    }
+}
+
+#! A listener that starts the login of the MySQL protocol, records the login that arrives and refuses it
+class MysqlListener {
+    public {
+        int port;
+
+        #! the random data of the server; the client combines the password with it
+        const Scramble = "abcdefghijklmnopqrst";
+    }
+
+    private {
+        const Timeout = 20s;
+        const NativePassword = "mysql_native_password";
+        # long password, found rows, long flag, connect with DB, protocol 4.1, transactions, secure connection
+        const CapabilitiesLow = 0xa20f;
+        # login methods in plugins
+        const CapabilitiesHigh = 0x0008;
+
+        Socket listener();
+        Counter running(1);
+        bool stopped = False;
+        #! the login method that the server asks for after the first answer
+        *string method;
+        Mutex lck();
+        list<hash<auto>> logins = ();
+    }
+
+    constructor(*string method) {
+        self.method = method;
+        listener.bindINET("127.0.0.1", 0, True);
+        listener.listen();
+        port = listener.getSocketInfo().port;
+        background run();
+    }
+
+    #! ends the listener and returns the logins that arrived
+    list<hash<auto>> stop() {
+        stopped = True;
+        {
+            # the thread waits for a connection
+            Socket s();
+            s.connectINET("127.0.0.1", port, Timeout);
+            s.close();
+        }
+        running.waitForZero();
+        return logins;
+    }
+
+    private run() {
+        on_exit running.dec();
+        while (True) {
+            Socket s = listener.accept();
+            if (stopped) {
+                return;
+            }
+            hash<auto> login;
+            try {
+                serve(s, \login);
+            } catch (hash<ExceptionInfo> ex) {
+                login.error = ex.err;
+            }
+            AutoLock al(lck);
+            logins += login;
+        }
+    }
+
+    private static sendPacket(Socket s, int seq, binary data) {
+        s.sendi1(data.size() & 0xff, Timeout);
+        s.sendi2LSB(data.size() >> 8, Timeout);
+        s.sendi1(seq, Timeout);
+        s.send(data, Timeout);
+    }
+
+    #! returns the data of a packet and its number
+    private static binary getPacket(Socket s, reference<int> seq) {
+        int len = s.recvu1(Timeout);
+        len |= s.recvu2LSB(Timeout) << 8;
+        seq = s.recvu1(Timeout);
+        return len ? s.recvBinary(len, Timeout) : binary();
+    }
+
+    #! returns the string that ends with a zero byte at the given place, which is set to the one after it
+    private static string getString(binary b, reference<int> pos) {
+        int start = pos;
+        while (b[pos]) {
+            ++pos;
+        }
+        string rv = pos > start ? b.substr(start, pos - start).toString("UTF-8") : "";
+        ++pos;
+        return rv;
+    }
+
+    private serve(Socket s, reference<hash<auto>> login) {
+        # the greeting: version 10, name, thread, random data, capabilities, character set, status
+        binary data = <0a> + binary("8.0.0-test") + <0001000000> + binary(Scramble.substr(0, 8)) + <00>;
+        data += parse_hex_string(sprintf("%02x%02x", CapabilitiesLow & 0xff, CapabilitiesLow >> 8)) + <21> + <0200>;
+        data += parse_hex_string(sprintf("%02x%02x", CapabilitiesHigh & 0xff, CapabilitiesHigh >> 8)) + <15>;
+        data += <00000000000000000000> + binary(Scramble.substr(8)) + <00> + binary(NativePassword) + <00>;
+        sendPacket(s, 0, data);
+
+        # the answer: capabilities, packet size, character set and 23 bytes come before the user name
+        int seq;
+        binary answer = getPacket(s, \seq);
+        int pos = 32;
+        login.user = getString(answer, \pos);
+        int len = answer[pos++];
+        login.password = len ? answer.substr(pos, len) : binary();
+
+        if (method) {
+            # ask for another login method, with random data or a question that is to be answered with the password
+            sendPacket(s, seq + 1, <fe> + binary(method) + <00>
+                + (method =~ /^(mysql_native|caching_sha2)_password$/ ? binary(Scramble) + <00>
+                    : <05> + binary("Password: ")));
+            login.method_answer = getPacket(s, \seq);
+        }
+
+        # "access denied"
+        sendPacket(s, seq + 1, <ff> + <1504> + binary("#28000refused by the test"));
+    }
+
+    #! returns what the client sends for a password
+    static binary getScrambled(string password) {
+        if (!password) {
+            return binary();
+        }
+        binary hash1 = SHA1_bin(password);
+        binary hash2 = SHA1_bin(binary(Scramble) + SHA1_bin(hash1));
+        string hex = "";
+        for (int i = 0; i < hash1.size(); ++i) {
+            hex += sprintf("%02x", hash1[i] ^ hash2[i]);
+        }
+        return parse_hex_string(hex);
+    }
+}
+#! Whose login a connection of the odbc driver gets
+class OdbcProcessDefaultsTest inherits QUnit::Test {
+    private {
+        const Option = "no-process-defaults";
+
+        #! where the libraries of the drivers can be; the environment variable is used first
+        const Drivers = {
+            "PgTest": ("QORE_ODBC_TEST_PSQLODBC", "psqlodbcw.so"),
+            "MariaTest": ("QORE_ODBC_TEST_MAODBC", "libmaodbc.so"),
+        };
+        const DriverDirs = ("/usr/lib/x86_64-linux-gnu/odbc", "/usr/lib/aarch64-linux-gnu/odbc", "/usr/lib/odbc",
+            "/usr/lib", "/usr/lib64", "/usr/local/lib", "/opt/homebrew/lib");
+
+        #! the environment of the process that the drivers and their client libraries read
+        const Env = ("ODBCSYSINI", "ODBCINI", "PGPASSWORD", "PGPASSFILE", "PGUSER", "PGSERVICE", "PGHOSTADDR",
+            "PGSSLCERT", "PGSSLKEY", "PGSSLMODE", "PGSSLROOTCERT", "PGOPTIONS", "PGREQUIREAUTH", "PGGSSENCMODE",
+            "MYSQL_PWD");
+
+        #! sets a value of a datasource, opens it and calls code
+        const Source = "%modern
+nothing sub set_db(Datasource ds, string db) {
+    ds.setDBName(db);
+}
+
+nothing sub set_option(Datasource ds, auto value) {
+    ds.setOption(\"no-process-defaults\", value);
+}
+
+nothing sub open(Datasource ds) {
+    ds.open();
+}
+
+# calls code that other code gave to this Program
+nothing sub call(code c, Datasource ds) {
+    c(ds);
+}
+";
+
+        #! a library module that creates a datasource from the values of its caller
+        const ModuleSource = "%modern
+module odbctestcreator {
+    version = \"1.0\";
+    desc = \"creates a datasource\";
+    author = \"Qore Technologies\";
+    url = \"https://qore.org\";
+}
+
+public Datasource sub create_datasource(hash<auto> conf) {
+    return new Datasource(conf);
+}
+";
+
+        const ModuleCallerSource = "%modern
+Datasource sub create(hash<auto> conf) {
+    return create_datasource(conf);
+}
+";
+
+        #! the ways to configure a connection: if the values of the process are used
+        const Ways = {
+            "trusted": True,
+            "trusted, opened by restricted code": True,
+            # only a sandbox limits a login, and not parse options alone
+            "restricted, no external information": True,
+            "restricted, no filesystem": True,
+            "sandboxed": False,
+            # the host decides that a sandbox does not limit what its code can reach
+            "sandboxed, uncontrolled APIs permitted": True,
+            "sandboxed, uncontrolled APIs permitted, no external information": False,
+            "a module called by trusted code": True,
+            "a module called by restricted code": True,
+            "a module called by sandboxed code": False,
+            "a module called by sandboxed code, uncontrolled APIs permitted": True,
+            "a module called by sandboxed and restricted code, uncontrolled APIs permitted": False,
+            "trusted, option False": True,
+            "trusted, option True": False,
+            "trusted, option True in another case": False,
+            "trusted, option True, opened by restricted code": False,
+            "restricted, option False": True,
+            "restricted, sets option True": False,
+            "restricted, sets option False": True,
+            "sandboxed, option False": False,
+            "sandboxed, sets option False": False,
+            # trusted code that acts as the system for a sandboxed caller
+            "system-policy call for sandboxed code": True,
+            "system-policy capability for sandboxed code": True,
+            # code that is created while the sandboxed caller is served has the caller's sandbox
+            "system-policy call of code with the caller's sandbox": False,
+            # a trusted build runs the code with the code's own restrictions
+            "trusted build of code: sandboxed, uncontrolled APIs permitted, no external information": False,
+            "trusted build of code: sandboxed, uncontrolled APIs permitted": True,
+        };
+
+        #! what follows the name of the option in a datasource string, and its meaning
+        const OptionTexts = {
+            "": "on",
+            "=True": "on",
+            "=TRUE": "on",
+            "=1": "on",
+            "=yes": "on",
+            "=on": "on",
+            "=False": "off",
+            "=false": "off",
+            "=0": "off",
+            "=no": "off",
+            "=Off": "off",
+            "=maybe": "error",
+            "=2": "error",
+            "=": "error",
+        };
+
+        TmpDir tmp();
+        hash<string, *string> saved_env;
+        #! the libraries of the drivers that were found
+        hash<string, string> drivers;
+        PgListener listener;
+        #! the number of the last DSN
+        int seq = 0;
+    }
+
+    constructor() : Test("odbc logins of the process", "1.0", \ARGV) {
+        addTestCase("the option", \optionTest());
+        addTestCase("the login of a DSN", \dsnTest());
+        addTestCase("the option as text", \optionTextTest());
+        addTestCase("the option of an open connection", \openOptionTest());
+        addTestCase("an encoded password for psqlODBC", \encodedPasswordTest());
+        addTestCase("a pool", \poolTest());
+        addTestCase("the client certificate of the process", \certificateTest());
+        addTestCase("login methods, PostgreSQL", \methodTest());
+        addTestCase("the environment of the client library", \environmentTest());
+        addTestCase("the login of a DSN, MariaDB", \mariaDsnTest());
+        addTestCase("login methods, MariaDB", \mariaMethodTest());
+        set_return_value(main());
+    }
+
+    globalSetUp() {
+        foreach string var in (Env) {
+            saved_env{var} = ENV{var};
+            unsetenv(var);
+        }
+        foreach hash<auto> i in (Drivers.pairIterator()) {
+            list<string> paths = map $1 + "/" + i.value[1], DriverDirs;
+            if (*string path = ENV{i.value[0]}) {
+                unshift paths, path;
+            }
+            foreach string path in (paths) {
+                if (is_file(path)) {
+                    drivers{i.key} = path;
+                    break;
+                }
+            }
+        }
+        listener = new PgListener();
+        write("odbctestcreator.qm", ModuleSource);
+        write("odbcinst.ini", (map sprintf("[%s]\nDriver = %s\n", $1.key, $1.value), drivers.pairIterator())
+            .join("\n"));
+        write("user.ini", sprintf("[pg]
+Driver = PgTest
+Servername = 127.0.0.1
+Port = %d
+Database = db
+Username = dsn-user
+Password = dsn-pass
+", listener.port));
+        write("client.pem", Certificate);
+        write("client.key", PrivateKey);
+        setenv("ODBCSYSINI", tmp.path);
+        setenv("ODBCINI", tmp.path + "/user.ini");
+    }
+
+    globalTearDown() {
+        listener.stop();
+        foreach hash<auto> i in (saved_env.pairIterator()) {
+            if (exists i.value) {
+                setenv(i.key, i.value);
+            } else {
+                unsetenv(i.key);
+            }
+        }
+    }
+
+    private write(string name, string data) {
+        File f();
+        f.open2(tmp.path + "/" + name, O_CREAT | O_WRONLY | O_TRUNC, 0600);
+        f.write(data);
+    }
+
+    private needDriver(string name) {
+        if (!drivers{name}) {
+            testSkip(sprintf("the driver %s was not found; its path can be given with %s", Drivers{name}[1],
+                Drivers{name}[0]));
+        }
+    }
+
+    #! returns a datasource that a module creates for the code of a Program
+    private Datasource createByModule(string way, hash<auto> conf) {
+        Program p(PO_NO_CHILD_PO_RESTRICTIONS);
+        p.loadModule(tmp.path + "/odbctestcreator.qm");
+        if (way =~ /restricted/) {
+            p.setParseOptions(PO_NO_EXTERNAL_INFO);
+            p.disableParseOptions(PO_NO_CHILD_PO_RESTRICTIONS);
+        }
+        p.parse(ModuleCallerSource, "odbc-process-defaults-module");
+        if (way =~ /sandboxed/) {
+            p.setSandboxManager(getSandbox(way));
+        }
+        return p.callFunction("create", conf);
+    }
+
+    private static Program getProgram(string way) {
+        Program p(way =~ /no filesystem/ ? PO_NO_FILESYSTEM
+            : (way =~ /^sandboxed/ && way !~ /no external/ ? PO_NO_CHILD_PO_RESTRICTIONS : PO_NO_EXTERNAL_INFO));
+        p.parse(Source, "odbc-process-defaults");
+        if (way =~ /^sandboxed/) {
+            p.setSandboxManager(getSandbox(way));
+        }
+        return p;
+    }
+
+    #! returns a sandbox that permits the connection
+    private static SandboxManager getSandbox(string way) {
+        SandboxManager sm();
+        sm.setNetworkDefaultPolicy(True);
+        sm.setFilesystemDefaultPolicy(True);
+        sm.setRawDatasourcePolicy(True);
+        sm.setUncontrolledApiPolicy(way =~ /permitted/ ? True : False);
+        return sm;
+    }
+
+    #! returns code that sets the database in a system-policy call
+    private static code getSystemSetter(string way, string db) {
+        if (way =~ /caller's sandbox/) {
+            return sub (Datasource ds) {
+                SandboxManager::callWithSystemPolicy(sub () { ds.setDBName(db); });
+            };
+        }
+        code setter = sub (Datasource ds) { ds.setDBName(db); };
+        return way =~ /capability/
+            ? SandboxManager::createSystemPolicyCall(setter)
+            : sub (Datasource ds) { SandboxManager::callWithSystemPolicy(setter, (ds,)); };
+    }
+
+    #! opens a connection in the given way and returns the exception, if any
+    private *hash<ExceptionInfo> connect(string way, hash<auto> conf) {
+        hash<auto> opts = {} + {"login-timeout": 20};
+        if (way =~ /, option/) {
+            opts{way =~ /another case/ ? "No-Process-DEFAULTS" : Option} = way =~ /option True/ ? True : False;
+        }
+        hash<auto> config = {"type": "odbc", "options": opts} + conf;
+        try {
+            Datasource ds = way =~ /^a module/ ? createByModule(way, config) : new Datasource(config);
+            if (way =~ /opened by/) {
+                getProgram(way).callFunction("open", ds);
+            } else {
+                if (way =~ /sets option/) {
+                    getProgram(way).callFunction("set_option", ds, way =~ /True/ ? True : False);
+                } else if (way =~ /^(restricted|sandboxed)/) {
+                    getProgram(way).callFunction("set_db", ds, conf.db);
+                } else if (way =~ /^trusted build/) {
+                    Program p = getProgram(regex_extract(way, "(sandboxed.*)")[0]);
+                    SandboxManager::createTrustedBuildCall(p.getCallReference("set_db"))(ds, conf.db);
+                } else if (way =~ /^system-policy/) {
+                    getProgram("sandboxed").callFunction("call", getSystemSetter(way, conf.db), ds);
+                }
+                ds.open();
+            }
+            ds.close();
+        } catch (hash<ExceptionInfo> ex) {
+            return ex;
+        }
+        return;
+    }
+
+    #! checks that a connection was refused before a server was asked
+    private checkRefused(string label, *hash<ExceptionInfo> ex) {
+        assertEq("ODBC-OPTION-ERROR", ex.err, sprintf("%s: %s", label, ex.desc ?? ""));
+        assertEq(0, listener.take().connections, label);
+        # no value is shown
+        assertNRegex("dsn-|db.invalid", ex.desc ?? "", label);
+    }
+
+    #! checks the login that arrived
+    private checkLogin(string label, string kind, *hash<ExceptionInfo> ex) {
+        hash<PgLogin> i = listener.take();
+        assertEq(kind + "-user", i.params.user, sprintf("%s: %s", label, ex.desc ?? ""));
+        assertEq(kind + "-pass", i.password, label);
+        assertEq("ODBC-CONNECTION-ERROR", ex.err, label);
+    }
+
+    optionTest() {
+        hash<auto> info = dbi_get_driver_options("odbc"){Option};
+        assertEq("bool", info.type);
+        assertFalse(info.sensitive ?? False);
+        Datasource ds({"type": "odbc", "db": "DRIVER={PgTest};Server=127.0.0.1", "options": {Option: "maybe"}});
+        assertThrows("ODBC-OPTION-ERROR", Option, \ds.open());
+    }
+
+    dsnTest() {
+        needDriver("PgTest");
+        foreach hash<auto> i in (Ways.pairIterator()) {
+            *hash<ExceptionInfo> ex = connect(i.key, {"db": "pg"});
+            if (i.value) {
+                checkLogin(i.key, "dsn", ex);
+            } else {
+                checkRefused(i.key, ex);
+            }
+            # a part of the login is not completed either
+            ex = connect(i.key, {"db": "pg", "user": "own-user"});
+            if (!i.value) {
+                checkRefused(i.key + ", own user", ex);
+            } else {
+                assertEq("dsn-pass", listener.take().password, i.key);
+            }
+            # the login of the datasource is always used
+            checkLogin(i.key + ", own login", "own", connect(i.key, {"db": "pg", "user": "own-user",
+                "pass": "own-pass"}));
+            checkLogin(i.key + ", login in the string", "own", connect(i.key,
+                {"db": "DSN=pg;UID=own-user;PWD=own-pass"}));
+        }
+    }
+
+    optionTextTest() {
+        needDriver("PgTest");
+        foreach string mode in ("%modern", "%new-style\n%strict-bool-eval", "%new-style\n%perl-bool-eval")  {
+            Program p(PO_NO_CHILD_PO_RESTRICTIONS);
+            p.parse(mode + "
+nothing sub open(string str) {
+    Datasource ds(str);
+    ds.open();
+}", "text");
+            foreach hash<auto> i in (OptionTexts.pairIterator()) {
+                string label = sprintf("%s: %y", mode, i.key);
+                *hash<ExceptionInfo> ex;
+                try {
+                    p.callFunction("open", sprintf("odbc:@pg{no-process-defaults%s}", i.key));
+                } catch (hash<ExceptionInfo> ex0) {
+                    ex = ex0;
+                }
+                if (i.value == "off") {
+                    checkLogin(label, "dsn", ex);
+                } else {
+                    checkRefused(label, ex);
+                    assertRegex(i.value == "on" ? "no user name" : "must be a boolean", ex.desc ?? "", label);
+                }
+            }
+        }
+    }
+
+    #! the driver decodes a password without braces; no value that it uses comes from the process
+    encodedPasswordTest() {
+        needDriver("PgTest");
+        setenv("PGPASSWORD", "env-pass");
+        on_exit unsetenv("PGPASSWORD");
+        # the password as it is given and the one that arrives, or nothing if it is refused
+        hash<string, *string> passwords = {
+            "a%2Bb": "a+b",
+            "a+b": "a b",
+            "%c3%A4": "ä",
+            "ä": "ä",
+            "{%00}": "%00",
+            "%00": NOTHING,
+            "%00pass": NOTHING,
+            "+": NOTHING,
+            "%2": NOTHING,
+        };
+        foreach string way in ("trusted, option True", "sandboxed") {
+            foreach hash<auto> i in (passwords.pairIterator()) {
+                string label = way + ": " + i.key;
+                *hash<ExceptionInfo> ex = connect(way, {"db": "DSN=pg;UID=own-user;PWD=" + i.key});
+                hash<PgLogin> login = listener.take();
+                assertEq(i.value, login.password, label + ", in the string: " + (ex.desc ?? ""));
+                assertEq(exists i.value ? "ODBC-CONNECTION-ERROR" : "ODBC-OPTION-ERROR", ex.err, label);
+                if (i.key =~ /^{/) {
+                    continue;
+                }
+                ex = connect(way, {"db": "pg", "user": "own-user", "pass": i.key});
+                assertEq(i.value, listener.take().password, label + ", of the datasource: " + (ex.desc ?? ""));
+            }
+            foreach hash<auto> conf in (({"user": " ", "pass": "own-pass"}, {"user": "own-user", "pass": "\n"})) {
+                checkRefused(way + ", blank", connect(way, {"db": "pg"} + conf));
+            }
+        }
+    }
+
+    openOptionTest() {
+        needDriver("PgTest");
+        Datasource ds({"type": "odbc", "db": "pg"});
+        ds.setOption(Option, "on");
+        assertThrows("ODBC-OPTION-ERROR", "no user name", \ds.open());
+        ds.setOption(Option, "off");
+        assertThrows("ODBC-CONNECTION-ERROR", \ds.open());
+        checkLogin("off", "dsn", <ExceptionInfo>{"err": "ODBC-CONNECTION-ERROR"});
+    }
+
+    poolTest() {
+        needDriver("PgTest");
+        hash<auto> c = {"type": "odbc", "db": "pg", "options": {Option: True, "min": 1, "max": 2}};
+        *hash<ExceptionInfo> ex;
+        try {
+            DatasourcePool dsp(c);
+            dsp.selectRow("select 1");
+        } catch (hash<ExceptionInfo> ex0) {
+            ex = ex0;
+        }
+        checkRefused("pool", ex);
+        delete ex;
+        try {
+            DatasourcePool dsp(c + {"user": "own-user", "pass": "own-pass"});
+            dsp.selectRow("select 1");
+        } catch (hash<ExceptionInfo> ex0) {
+            ex = ex0;
+        }
+        checkLogin("pool, own login", "own", ex);
+    }
+
+    certificateTest() {
+        needDriver("PgTest");
+        listener.tls = True;
+        setenv("PGSSLCERT", tmp.path + "/client.pem");
+        setenv("PGSSLKEY", tmp.path + "/client.key");
+        on_exit {
+            listener.tls = False;
+            unsetenv("PGSSLCERT");
+            unsetenv("PGSSLKEY");
+        }
+        foreach hash<auto> i in ({"trusted": True, "trusted, option True": False, "sandboxed": False}.pairIterator()) {
+            *hash<ExceptionInfo> ex = connect(i.key, {"db": sprintf("DRIVER={PgTest};Server=127.0.0.1;Port=%d;"
+                "Database=db;SSLmode=require", listener.port), "user": "own-user", "pass": "own-pass"});
+            hash<PgLogin> login = listener.take();
+            assertTrue(login.tls, i.key);
+            assertEq(i.value, login.certificate, sprintf("%s: %s", i.key, ex.desc ?? ""));
+            assertEq("own-pass", login.password, i.key);
+        }
+    }
+
+    methodTest() {
+        needDriver("PgTest");
+        # the server asks for a Kerberos ticket
+        listener.auth = 7;
+        on_exit listener.auth = 3;
+        foreach string way in ("trusted, option True", "sandboxed") {
+            *hash<ExceptionInfo> ex = connect(way, {"db": "pg", "user": "own-user", "pass": "own-pass"});
+            assertGt(0, listener.take().connections, way);
+            assertRegex("authentication method requirement", ex.desc ?? "", way);
+        }
+    }
+
+    environmentTest() {
+        needDriver("PgTest");
+        hash<auto> own = {"db": "pg", "user": "own-user", "pass": "own-pass"};
+        setenv("PGOPTIONS", "-c geqo=off");
+        connect("trusted", own);
+        assertEq("-c geqo=off", listener.take().params.options);
+        foreach string way in ("trusted, option True", "sandboxed") {
+            connect(way, own);
+            assertEq("", trim(listener.take().params.options ?? ""), way);
+        }
+        unsetenv("PGOPTIONS");
+        # what the process demands of its connections keeps holding
+        setenv("PGREQUIREAUTH", "scram-sha-256");
+        foreach string way in ("trusted", "trusted, option True", "sandboxed") {
+            *hash<ExceptionInfo> ex = connect(way, own);
+            assertNothing(listener.take().password, way);
+            assertRegex("authentication method requirement", ex.desc ?? "", way);
+        }
+        unsetenv("PGREQUIREAUTH");
+        setenv("PGSERVICE", "invented");
+        foreach string way in ("trusted, option True", "sandboxed") {
+            checkRefused(way, connect(way, own));
+        }
+        unsetenv("PGSERVICE");
+    }
+
+    #! opens a connection to a MySQL listener in the given way and returns the logins that arrived
+    private hash<auto> connectMaria(string way, hash<auto> conf, *string method) {
+        hash<auto> rv;
+        # nothing after this may raise an exception outside of the block that ends the listener
+        MysqlListener server(method);
+        {
+            on_exit rv.logins = server.stop();
+            try {
+                # the driver manager caches the entries of a DSN, so each listener has one of its own
+                string dsn = "maria" + ++seq;
+                write("user.ini", sprintf("[%s]
+Driver = MariaTest
+SERVER = 127.0.0.1
+PORT = %d
+DATABASE = db
+UID = dsn-user
+PWD = dsn-pass
+", dsn, server.port));
+                rv.ex = connect(way, {"db": dsn} + conf);
+            } catch (hash<ExceptionInfo> ex) {
+                rv.ex = ex;
+            }
+        }
+        return rv;
+    }
+
+    mariaDsnTest() {
+        needDriver("MariaTest");
+        setenv("MYSQL_PWD", "env-pass");
+        on_exit unsetenv("MYSQL_PWD");
+        foreach hash<auto> i in (Ways.pairIterator()) {
+            hash<auto> h = connectMaria(i.key, {});
+            if (i.value) {
+                assertEq("dsn-user", h.logins[0].user, sprintf("%s: %s", i.key, h.ex.desc ?? ""));
+                assertEq(MysqlListener::getScrambled("dsn-pass"), h.logins[0].password, i.key);
+            } else {
+                assertEq("ODBC-OPTION-ERROR", h.ex.err, sprintf("%s: %s", i.key, h.ex.desc ?? ""));
+                assertEq(0, h.logins.size(), i.key);
+            }
+            h = connectMaria(i.key, {"user": "own-user", "pass": "own-pass"});
+            assertEq("own-user", h.logins[0].user, sprintf("%s: %s", i.key, h.ex.desc ?? ""));
+            assertEq(MysqlListener::getScrambled("own-pass"), h.logins[0].password, i.key);
+        }
+    }
+
+    mariaMethodTest() {
+        needDriver("MariaTest");
+        hash<auto> own = {"user": "own-user", "pass": "own-pass"};
+        foreach string way in ("trusted, option True", "sandboxed") {
+            # these use only the password; the answers are proofs of it, except for the last one
+            foreach hash<auto> i in ({"mysql_native_password": 20, "caching_sha2_password": 32}.pairIterator()) {
+                hash<auto> h = connectMaria(way, own, i.key);
+                assertEq(i.value, h.logins[0].method_answer.size(), sprintf("%s, %s: %s", way, i.key,
+                    h.ex.desc ?? ""));
+            }
+            # these ask the terminal, or use a Kerberos ticket
+            foreach string method in ("dialog", "auth_gssapi_client") {
+                hash<auto> h = connectMaria(way, own, method);
+                assertEq("own-user", h.logins[0].user, way + ", " + method);
+                # the client library ends the login with an empty packet
+                assertEq(0, h.logins[0].method_answer.size() ?? 0, sprintf("%s, %s: %s", way, method,
+                    h.ex.desc ?? ""));
+                assertRegex("(?i)plugin", h.ex.desc ?? "", way + ", " + method);
+            }
+        }
+    }
+}

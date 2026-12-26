@@ -467,19 +467,24 @@ class OdbcReconnectSandboxTest inherits QUnit::Test {
 
     testUnrestricted() {
         checkEnv();
-        int conns = proxy.getConnections();
-        Datasource ds(proxyDs());
-        ds.setAutoCommit(True);
-        on_exit ds.close();
-        int old_pid = ds.select("select pg_backend_pid() as pid").pid[0];
-        assertEq(conns + 1, proxy.getConnections());
+        foreach *hash<auto> options in ((NOTHING, {"no-process-defaults": True})) {
+            string label = sprintf("%y", options);
+            int conns = proxy.getConnections();
+            hash<auto> h = proxyDs();
+            Datasource ds(h + {"options": h.options + options});
+            ds.setAutoCommit(True);
+            on_exit ds.close();
+            int old_pid = ds.select("select pg_backend_pid() as pid").pid[0];
+            assertEq(conns + 1, proxy.getConnections(), label);
 
-        int dropped = proxy.getDropped();
-        proxy.arm();
-        int new_pid = ds.select(DropQuery).pid[0];
-        assertEq(dropped + 1, proxy.getDropped(), "the connection was ended");
-        assertEq(conns + 2, proxy.getConnections(), "the driver reconnected");
-        assertNeq(old_pid, new_pid, "a new server session");
-        assertEq(new_pid, ds.select("select pg_backend_pid() as pid").pid[0], "the new connection can be used");
+            int dropped = proxy.getDropped();
+            proxy.arm();
+            int new_pid = ds.select(DropQuery).pid[0];
+            assertEq(dropped + 1, proxy.getDropped(), label + ": the connection was ended");
+            assertEq(conns + 2, proxy.getConnections(), label + ": the driver reconnected");
+            assertNeq(old_pid, new_pid, label + ": a new server session");
+            assertEq(new_pid, ds.select("select pg_backend_pid() as pid").pid[0],
+                label + ": the new connection can be used");
+        }
     }
 }

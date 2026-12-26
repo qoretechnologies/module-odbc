@@ -53,11 +53,16 @@
     the Microsoft ODBC Driver for SQL Server and the FreeTDS driver (TDS routing), the SQLite driver, a DSN that is
     not found, a connection string with both \c DSN and \c DRIVER, a file DSN, a local socket or an empty host, a
     host list, and libpq options (\c pqopt) set by the connection itself.
+
+    The connection string of a connection that takes no login from the process (see ODBCProcessDefaults.h) is written in
+    the same way, whether its destination is checked or not.  If it is not checked, the drivers for SQL Server are
+    accepted too, and a list of servers is.
 */
 
 #include <odbcinst.h>
 
 #include "ODBCConnectionString.h"
+#include "ODBCProcessDefaults.h"
 
 #include <algorithm>
 #include <cctype>
@@ -156,8 +161,20 @@ static inline void add_dsn_secrets(const std::string& dsn, std::vector<std::stri
     });
 }
 
-//! the drivers whose destinations are known
-enum DriverKind { DK_POSTGRESQL, DK_MARIADB, DK_MYSQL };
+//! the drivers that are known; the destinations of the ones for SQL Server are not
+enum DriverKind { DK_POSTGRESQL, DK_MARIADB, DK_MYSQL, DK_MSSQL, DK_FREETDS };
+
+//! returns the port that the driver uses if none is given
+static inline int get_default_port(DriverKind kind) {
+    switch (kind) {
+        case DK_POSTGRESQL: return 5432;
+        case DK_MARIADB:
+        case DK_MYSQL: return 3306;
+        case DK_MSSQL:
+        case DK_FREETDS: return 1433;
+    }
+    return 0;
+}
 
 //! a destination: a host and a port
 struct Target {
@@ -169,6 +186,7 @@ struct Target {
 enum KeyUse {
     KU_ANY,     //!< written as it is given
     KU_DSN,     //!< names a file or a library, or makes the driver use one: only from a DSN
+    KU_LOGIN,   //!< only from a DSN, and a part of its login
     KU_UNUSED   //!< not read by the driver, but usual in a DSN, where it is skipped
 };
 
@@ -240,8 +258,8 @@ static constexpr DriverKey MariadbKeys[] = {
     // the list of fingerprints can be the name of a file
     {"TLSPEERFPLIST", "TLSPEERFPLIST", KU_DSN}, {"SSLFPLIST", "TLSPEERFPLIST", KU_DSN},
     {"SSLCA", "SSLCA", KU_DSN}, {"SSLCAPATH", "SSLCAPATH", KU_DSN}, {"SSLCRL", "SSLCRL", KU_DSN},
-    {"SSLCRLPATH", "SSLCRLPATH", KU_DSN}, {"SSLKEY", "SSLKEY", KU_DSN}, {"SSLCERT", "SSLCERT", KU_DSN},
-    {"TLSKEYPWD", "TLSKEYPWD", KU_DSN}, {"SERVERKEY", "SERVERKEY", KU_DSN}, {"PLUGIN_DIR", "PLUGIN_DIR", KU_DSN},
+    {"SSLCRLPATH", "SSLCRLPATH", KU_DSN}, {"SSLKEY", "SSLKEY", KU_LOGIN}, {"SSLCERT", "SSLCERT", KU_LOGIN},
+    {"TLSKEYPWD", "TLSKEYPWD", KU_LOGIN}, {"SERVERKEY", "SERVERKEY", KU_DSN}, {"PLUGIN_DIR", "PLUGIN_DIR", KU_DSN},
     {"TRACE", "TRACE", KU_DSN},
 };
 
@@ -275,11 +293,49 @@ static constexpr DriverKey MysqlKeys[] = {
     {"SSL-CIPHER", "SSL-CIPHER", KU_ANY}, {"SSLCIPHER", "SSL-CIPHER", KU_ANY},
     {"SSL-CA", "SSL-CA", KU_DSN}, {"SSLCA", "SSL-CA", KU_DSN}, {"SSL-CAPATH", "SSL-CAPATH", KU_DSN},
     {"SSLCAPATH", "SSL-CAPATH", KU_DSN}, {"SSL-CRL", "SSL-CRL", KU_DSN}, {"SSL-CRLPATH", "SSL-CRLPATH", KU_DSN},
-    {"SSL-KEY", "SSL-KEY", KU_DSN}, {"SSLKEY", "SSL-KEY", KU_DSN}, {"SSL-CERT", "SSL-CERT", KU_DSN},
-    {"SSLCERT", "SSL-CERT", KU_DSN}, {"RSAKEY", "RSAKEY", KU_DSN}, {"PLUGIN_DIR", "PLUGIN_DIR", KU_DSN},
+    {"SSL-KEY", "SSL-KEY", KU_LOGIN}, {"SSLKEY", "SSL-KEY", KU_LOGIN}, {"SSL-CERT", "SSL-CERT", KU_LOGIN},
+    {"SSLCERT", "SSL-CERT", KU_LOGIN}, {"RSAKEY", "RSAKEY", KU_DSN}, {"PLUGIN_DIR", "PLUGIN_DIR", KU_DSN},
     {"DEFAULT_AUTH", "DEFAULT_AUTH", KU_DSN}, {"LOG_QUERY", "LOG_QUERY", KU_DSN},
     {"ENABLE_LOCAL_INFILE", "ENABLE_LOCAL_INFILE", KU_DSN},
     {"LOAD_DATA_LOCAL_DIR", "LOAD_DATA_LOCAL_DIR", KU_DSN},
+};
+
+//! the keys of the Microsoft ODBC Driver for SQL Server (versions 17 and 18)
+/** Without the ones for another login (Authentication, ClientCertificate, ClientKey, ServerSPN, ServerCertificate), for
+    encrypted columns, whose keys are in key stores of the process, and for files.
+*/
+static constexpr DriverKey MssqlKeys[] = {
+    {"SERVER", "SERVER", KU_ANY}, {"DATABASE", "DATABASE", KU_ANY}, {"ENCRYPT", "ENCRYPT", KU_ANY},
+    {"TRUSTSERVERCERTIFICATE", "TRUSTSERVERCERTIFICATE", KU_ANY},
+    {"HOSTNAMEINCERTIFICATE", "HOSTNAMEINCERTIFICATE", KU_ANY}, {"APP", "APP", KU_ANY}, {"WSID", "WSID", KU_ANY},
+    {"LANGUAGE", "LANGUAGE", KU_ANY}, {"QUOTEDID", "QUOTEDID", KU_ANY}, {"ANSINPW", "ANSINPW", KU_ANY},
+    {"REGIONAL", "REGIONAL", KU_ANY}, {"AUTOTRANSLATE", "AUTOTRANSLATE", KU_ANY},
+    {"MARS_CONNECTION", "MARS_CONNECTION", KU_ANY}, {"APPLICATIONINTENT", "APPLICATIONINTENT", KU_ANY},
+    {"MULTISUBNETFAILOVER", "MULTISUBNETFAILOVER", KU_ANY},
+    {"TRANSPARENTNETWORKIPRESOLUTION", "TRANSPARENTNETWORKIPRESOLUTION", KU_ANY},
+    {"CONNECTRETRYCOUNT", "CONNECTRETRYCOUNT", KU_ANY}, {"CONNECTRETRYINTERVAL", "CONNECTRETRYINTERVAL", KU_ANY},
+    {"KEEPALIVE", "KEEPALIVE", KU_ANY}, {"KEEPALIVEINTERVAL", "KEEPALIVEINTERVAL", KU_ANY},
+    {"PACKETSIZE", "PACKETSIZE", KU_ANY}, {"USEFMTONLY", "USEFMTONLY", KU_ANY},
+    {"TRUSTED_CONNECTION", "TRUSTED_CONNECTION", KU_LOGIN}, {"AUTHENTICATION", "AUTHENTICATION", KU_LOGIN},
+    {"CLIENTCERTIFICATE", "CLIENTCERTIFICATE", KU_LOGIN}, {"CLIENTKEY", "CLIENTKEY", KU_LOGIN},
+    {"SERVERCERTIFICATE", "SERVERCERTIFICATE", KU_DSN},
+};
+
+//! the keys of the FreeTDS driver (from the source of version 1.5)
+/** Without the ones for a login with a Kerberos ticket (ServerSPN, REALM) and AttachDbFilename. */
+static constexpr DriverKey FreetdsKeys[] = {
+    {"SERVER", "SERVER", KU_ANY}, {"PORT", "PORT", KU_ANY}, {"DATABASE", "DATABASE", KU_ANY},
+    {"TDS_VERSION", "TDS_VERSION", KU_ANY}, {"LANGUAGE", "LANGUAGE", KU_ANY}, {"TEXTSIZE", "TEXTSIZE", KU_ANY},
+    {"PACKETSIZE", "PACKETSIZE", KU_ANY}, {"CLIENTCHARSET", "CLIENTCHARSET", KU_ANY},
+    {"CLIENT_CHARSET", "CLIENTCHARSET", KU_ANY}, {"ENCRYPTION", "ENCRYPTION", KU_ANY}, {"ENCRYPT", "ENCRYPT", KU_ANY},
+    {"HOSTNAMEINCERTIFICATE", "HOSTNAMEINCERTIFICATE", KU_ANY}, {"APP", "APP", KU_ANY}, {"WSID", "WSID", KU_ANY},
+    {"USENTLMV2", "USENTLMV2", KU_ANY}, {"MARS_CONNECTION", "MARS_CONNECTION", KU_ANY},
+    {"APPLICATIONINTENT", "APPLICATIONINTENT", KU_ANY}, {"TIMEOUT", "TIMEOUT", KU_ANY},
+    // a section of freetds.conf, which can name files
+    {"SERVERNAME", "SERVER", KU_DSN}, {"DUMPFILE", "DUMPFILE", KU_DSN}, {"DUMPFILEAPPEND", "DUMPFILEAPPEND", KU_DSN},
+    {"DEBUGFLAGS", "DEBUGFLAGS", KU_DSN},
+    {"TRUSTED_CONNECTION", "TRUSTED_CONNECTION", KU_LOGIN}, {"SERVERSPN", "SERVERSPN", KU_LOGIN},
+    {"REALM", "REALM", KU_LOGIN},
 };
 
 //! the keys of a DSN that are not for the driver
@@ -303,15 +359,20 @@ static inline const DriverKey* find_driver_key(DriverKind kind, const std::strin
         case DK_POSTGRESQL: return find_driver_key(PostgresqlKeys, name);
         case DK_MARIADB: return find_driver_key(MariadbKeys, name);
         case DK_MYSQL: return find_driver_key(MysqlKeys, name);
+        case DK_MSSQL: return find_driver_key(MssqlKeys, name);
+        case DK_FREETDS: return find_driver_key(FreetdsKeys, name);
     }
     return nullptr;
 }
 
 //! identifies the driver of the connection; returns false with err set if it is not known
 /** @param driver a driver name from odbcinst.ini, or the path of its library
+    @param destination true if the destination of the connection must be known
+    @param path set to the library of the driver
 */
-static inline bool get_driver(const std::string& driver, DriverKind& kind, std::string& err) {
-    std::string path = driver;
+static inline bool get_driver(const std::string& driver, bool destination, DriverKind& kind, std::string& path,
+        std::string& err) {
+    path = driver;
     if (driver.find('/') == std::string::npos) {
         // the order of the driver manager: a 64-bit one uses "Driver64" before "Driver"
         if (sizeof(long) == 8) {
@@ -335,6 +396,13 @@ static inline bool get_driver(const std::string& driver, DriverKind& kind, std::
         kind = DK_MARIADB;
     } else if (base.find("myodbc") != std::string::npos) {
         kind = DK_MYSQL;
+    } else if (!destination && base.find("msodbcsql") != std::string::npos) {
+        kind = DK_MSSQL;
+    } else if (!destination && base.find("tdsodbc") != std::string::npos) {
+        kind = DK_FREETDS;
+    } else if (!destination) {
+        err = "it is not known how connections with the ODBC driver '" + driver + "' (" + path + ") get their login";
+        return false;
     } else if (base.find("msodbcsql") != std::string::npos) {
         err = "connections with the Microsoft ODBC Driver for SQL Server cannot be checked against the sandbox: the "
             "server can route the connection to another server during the login (TDS routing)";
@@ -375,6 +443,12 @@ static inline bool parse_port(const std::string& v, int dflt, int& port, std::st
 */
 class ConnectionKeys {
 public:
+    /** @param destination true if the destination of the connection must be known, as it is checked against a sandbox
+        @param own_login true if the connection takes no login from the process
+    */
+    ConnectionKeys(bool destination, bool own_login) : destination(destination), own_login(own_login) {
+    }
+
     //! reads the keys; returns false with err set if the connection cannot be determined from them
     bool read(const std::string& conn_str, std::string& err) {
         std::vector<keyval_t> given;
@@ -383,7 +457,8 @@ public:
             return false;
         }
         if (find_key(given, "FILEDSN") || find_key(given, "SAVEFILE")) {
-            err = "a file DSN cannot be checked against the sandbox";
+            err = destination ? "a file DSN cannot be checked against the sandbox"
+                : "the connection string names a file DSN";
             return false;
         }
         std::string dsn;
@@ -419,7 +494,7 @@ public:
             err = "the name of the ODBC driver has an invalid character";
             return false;
         }
-        if (!get_driver(driver, kind, err)) {
+        if (!get_driver(driver, destination, kind, driver_path, err)) {
             return false;
         }
         for (size_t i = 0; i < given.size(); ++i) {
@@ -437,8 +512,8 @@ public:
 
     //! determines the destination; returns false with err set if it cannot be determined
     bool getTarget(Target& t, std::string& err) const {
-        t.host = get(kind == DK_POSTGRESQL ? "SERVERNAME" : "SERVER");
-        if (!parse_port(get("PORT"), kind == DK_POSTGRESQL ? 5432 : 3306, t.port, err)) {
+        t.host = get(getServerOption());
+        if (!parse_port(get("PORT"), get_default_port(kind), t.port, err)) {
             return false;
         }
         if (kind != DK_POSTGRESQL) {
@@ -477,28 +552,122 @@ public:
         return kind != DK_MYSQL || addr.find(':') == std::string::npos;
     }
 
-    //! writes the connection string for a connection to the numeric address \a addr of the destination \a t
-    /** Returns false with err set if a value cannot be written so that the driver manager and the driver read it in the
-        same way.
+    //! checks that a connection that takes no login from the process has its own one; returns false with err set if not
+    /** A password that psqlODBC would decode is decoded here and written in braces, so that the one that is checked is
+        the one that the driver uses.
     */
-    bool write(const Target& t, const std::string& addr, std::string& out, std::string& err) const {
-        out = "DRIVER=" + odbc_connstr::brace(driver) + ";";
-        const char* server = kind == DK_POSTGRESQL ? "SERVERNAME" : "SERVER";
-        // libpq connects to hostaddr and keeps the host name for TLS
-        if (!append(server, kind == DK_POSTGRESQL ? t.host : addr, false, out, err)) {
-            return false;
+    bool checkLogin(std::string& err) {
+        if (kind == DK_POSTGRESQL) {
+            for (Entry& e : entries) {
+                if (e.option != "PWD" || e.braced) {
+                    continue;
+                }
+                if (!odbc_connstr::decode_password(e.value)) {
+                    err = "the password is not encoded correctly: this driver reads '+' as a blank and '%' with two "
+                        "hexadecimal digits, which cannot be 00, as the code of a character; write %2B for '+' and "
+                        "%25 for '%'";
+                    return false;
+                }
+                e.braced = true;
+            }
         }
-        out += "PORT=" + std::to_string(t.port) + ";";
-        for (const Entry& e : entries) {
-            if (e.option != server && e.option != "PORT" && !append(e.name, e.value, e.braced, out, err)) {
+        for (const char* option : {"UID", "PWD"}) {
+            // the login of a DSN is never read, see add(); the drivers can take a blank value as a missing one
+            if (odbc_connstr::is_blank(get(option))) {
+                err = std::string("the connection has no ") + (*option == 'U' ? "user name" : "password")
+                    + ", which must be given; the login of a DSN is not used";
                 return false;
             }
         }
+        const std::string server = get(getServerOption());
+        if (server.empty() && (kind == DK_MSSQL || kind == DK_FREETDS)) {
+            err = "the connection has no server, which must be given";
+            return false;
+        }
+        if ((kind == DK_MARIADB || kind == DK_MYSQL) && server.find_first_of(";=/") != std::string::npos) {
+            err = "the server of the connection must be a host name or an address";
+            return false;
+        }
+        if (isLocal(server)) {
+            err = "the connection is made to a local socket, where the server can accept the system user of the "
+                "process as the login: give the address 127.0.0.1 as the server";
+            return false;
+        }
+        return true;
+    }
+
+    //! prepares the client library of the driver and its options for a connection that takes no login from the process
+    /** @param pinned true if the connection is made to a checked address
+        @param lib set to the library of the driver; it must exist until the connection has been made
+        @param err set to the reason in case of an error
+
+        @return false if the driver cannot connect without a login of the process
+    */
+    bool prepareLogin(bool pinned, qore_odbc_defaults::DriverLibrary& lib, std::string& err) {
+        // the drivers that are given without a directory are looked for near the library of the driver manager
+        lib.open(driver_path, reinterpret_cast<void*>(&SQLDriverConnect));
+        switch (kind) {
+            case DK_POSTGRESQL:
+                return qore_odbc_defaults::add_libpq_options(lib, pinned, pqopt, err);
+            case DK_MARIADB:
+                if (!qore_odbc_defaults::load_mariadb_plugins(lib, err)) {
+                    return false;
+                }
+                // fall through
+            case DK_MYSQL:
+                // the login methods that use a login of the process are plugins
+                login_keys = std::string("PLUGIN_DIR=") + qore_odbc_defaults::NoFile + ";";
+                break;
+            case DK_MSSQL:
+                login_keys = "TRUSTED_CONNECTION=No;";
+                break;
+            case DK_FREETDS:
+                // a connection with a user name does not use the Kerberos ticket
+                break;
+        }
+        return true;
+    }
+
+    //! writes the connection string
+    /** @param t the destination of the connection if it was checked against a sandbox, otherwise nullptr
+        @param addr the numeric address of the checked destination
+        @param out set to the connection string
+        @param err set to the reason in case of an error
+
+        @return false if a value cannot be written so that the driver manager and the driver read it in the same way
+    */
+    bool write(const Target* t, const std::string& addr, std::string& out, std::string& err) const {
+        out = "DRIVER=" + odbc_connstr::brace(driver) + ";";
+        std::string server;
+        if (t) {
+            server = getServerOption();
+            // libpq connects to hostaddr and keeps the host name for TLS
+            if (!append(server, kind == DK_POSTGRESQL ? t->host : addr, false, out, err)) {
+                return false;
+            }
+            out += "PORT=" + std::to_string(t->port) + ";";
+        }
+        for (const Entry& e : entries) {
+            if (t && (e.option == server || e.option == "PORT")) {
+                continue;
+            }
+            if (own_login && e.option == "PLUGIN_DIR") {
+                continue;
+            }
+            if (!append(e.name, e.value, e.braced, out, err)) {
+                return false;
+            }
+        }
+        out += login_keys;
         if (kind == DK_MARIADB && !find("NOLOCALINFILE")) {
             out += "NOLOCALINFILE=1;";
         }
-        if (kind == DK_POSTGRESQL) {
-            out += "PQOPT=" + odbc_connstr::brace("hostaddr=" + addr) + ";";
+        std::string opts = pqopt;
+        if (t && kind == DK_POSTGRESQL) {
+            opts = "hostaddr=" + addr + (opts.empty() ? "" : " ") + opts;
+        }
+        if (!opts.empty()) {
+            out += "PQOPT=" + odbc_connstr::brace(opts) + ";";
         }
         return true;
     }
@@ -515,7 +684,40 @@ private:
 
     std::vector<Entry> entries;
     std::string driver;
+    std::string driver_path;
+    //! the libpq options and the keys for a connection that takes no login from the process
+    std::string pqopt;
+    std::string login_keys;
     DriverKind kind = DK_POSTGRESQL;
+    bool destination;
+    bool own_login;
+
+    const char* getServerOption() const {
+        return kind == DK_POSTGRESQL ? "SERVERNAME" : "SERVER";
+    }
+
+    //! returns true if the driver can connect to a local socket for the server, which can be a list
+    bool isLocal(const std::string& server) const {
+        if (kind == DK_MSSQL || kind == DK_FREETDS) {
+            return false;
+        }
+        if (find("SOCKET")) {
+            return true;
+        }
+        for (size_t start = 0; start <= server.size();) {
+            size_t end = std::min(server.find(',', start), server.size());
+            std::string host = trim(server.substr(start, end - start));
+            start = end + 1;
+            if (host.empty() || host[0] == '/' || host[0] == '@') {
+                return true;
+            }
+            // a list of MySQL servers can have ports
+            if (kind != DK_POSTGRESQL && lower(host.substr(0, host.find(':'))) == "localhost") {
+                return true;
+            }
+        }
+        return false;
+    }
 
     const Entry* find(const std::string& option) const {
         for (const Entry& e : entries) {
@@ -557,7 +759,7 @@ private:
             }
             // without a port in the DSN, the default port of the driver is the one of the DSN
             int port;
-            int dflt = kind == DK_POSTGRESQL ? 5432 : 3306;
+            int dflt = get_default_port(kind);
             if (e.option != "PORT" || !parse_port(e.value, dflt, port, err) || port != dflt) {
                 return raiseOtherTarget(e.name, err);
             }
@@ -592,14 +794,35 @@ private:
             if (kind == DK_POSTGRESQL && key == "USER") {
                 return true;
             }
+            // nor does it for the drivers for SQL Server
+            if ((kind == DK_MSSQL || kind == DK_FREETDS) && (key == "USER" || key == "PASSWORD")) {
+                return true;
+            }
+            if (dsn && own_login) {
+                return true;
+            }
         } else {
             const DriverKey* k = find_driver_key(kind, key);
             if (!k && dsn) {
                 k = find_driver_key(DsnKeys, key);
             }
             if (kind == DK_POSTGRESQL && (key == "PQOPT" || key == "D5")) {
-                err = "libpq options (pqopt) cannot be checked against the sandbox";
+                err = destination ? "libpq options (pqopt) cannot be checked against the sandbox"
+                    : "the connection sets libpq options (pqopt)";
                 return false;
+            }
+            if (k && k->use == KU_LOGIN && own_login) {
+                if (!strcmp(k->option, "TRUSTED_CONNECTION")) {
+                    std::string v = lower(trim(value));
+                    if (v.empty() || v == "no" || v == "0" || v == "false") {
+                        return true;
+                    }
+                }
+                if (dsn) {
+                    err = "the key '" + key + "' of the DSN is for another login than the user name and password of "
+                        "the connection";
+                    return false;
+                }
             }
             if (!k || (k->use != KU_ANY && !dsn)) {
                 err = "the key '" + key + "' " + (dsn ? "of the DSN " : "") + "is not known as one that is safe for "
@@ -685,10 +908,32 @@ private:
     }
 };
 
+//! raises the exception for a connection that cannot be made without a login of the process; returns -1
+static inline int raise_own_login(const std::string& err, ExceptionSink* xsink) {
+    xsink->raiseException("ODBC-OPTION-ERROR", "the connection cannot use a login of the process, and it cannot be "
+        "made without one: %s", err.c_str());
+    return -1;
+}
+
 //! determines the keys and the destination of a connection string; returns false with err set if they cannot be
 //! determined
 static inline bool get_target(const std::string& conn_str, ConnectionKeys& ck, Target& t, std::string& err) {
     return ck.read(conn_str, err) && ck.getTarget(t, err);
+}
+
+//! returns in \a out the connection string of a connection that takes no login from the process and that was not
+//! checked against a sandbox; returns 0 for success, -1 if an exception was raised
+static inline int own_login_connection_string(const QoreString& conn_str, qore_odbc_defaults::DriverLibrary& lib,
+        QoreString& out, ExceptionSink* xsink) {
+    ConnectionKeys ck(false, true);
+    std::string str;
+    std::string err;
+    if (!ck.read(conn_str.c_str(), err) || !ck.checkLogin(err) || !ck.prepareLogin(false, lib, err)
+        || !ck.write(nullptr, std::string(), str, err)) {
+        return raise_own_login(err, xsink);
+    }
+    out.set(str.c_str(), QCS_UTF8);
+    return 0;
 }
 
 #ifdef QDBI_METHOD_GET_CONNECT_TARGETS
@@ -698,7 +943,11 @@ static inline QoreListNode* get_connect_targets(Datasource* ds, ExceptionSink* x
     if (odbc::ODBCConnection::prepareConnectionString(ds, conn_str, xsink)) {
         return nullptr;
     }
-    ConnectionKeys ck;
+    bool host_values;
+    if (qore_odbc_defaults::check_chooser(ds, host_values, xsink)) {
+        return nullptr;
+    }
+    ConnectionKeys ck(true, !host_values);
     Target t;
     std::string err;
     if (!get_target(conn_str.c_str(), ck, t, err)) {
@@ -716,15 +965,18 @@ static inline QoreListNode* get_connect_targets(Datasource* ds, ExceptionSink* x
 
 //! returns in \a out the connection string of a connection that was checked against the sandbox: written from its keys
 //! and pinned to the first checked address of its destination; returns 0 for success, -1 if an exception was raised
-static inline int checked_connection_string(const QoreString& conn_str, const QoreListNode* checked,
-        QoreString& out, ExceptionSink* xsink) {
-    ConnectionKeys ck;
+static inline int checked_connection_string(const QoreString& conn_str, const QoreListNode* checked, bool own_login,
+        qore_odbc_defaults::DriverLibrary& lib, QoreString& out, ExceptionSink* xsink) {
+    ConnectionKeys ck(true, own_login);
     Target t;
     std::string err;
     if (!get_target(conn_str.c_str(), ck, t, err)) {
         xsink->raiseException("NETWORK-ACCESS-DENIED", "the destination of the ODBC connection cannot be checked "
             "against the sandbox: %s", err.c_str());
         return -1;
+    }
+    if (own_login && (!ck.checkLogin(err) || !ck.prepareLogin(true, lib, err))) {
+        return raise_own_login(err, xsink);
     }
     // the destination is determined again (odbc.ini could have changed) and must be the checked one
     QoreValue v = checked->size() == 1 ? checked->retrieveEntry(0) : QoreValue();
@@ -751,7 +1003,7 @@ static inline int checked_connection_string(const QoreString& conn_str, const Qo
         return -1;
     }
     std::string str;
-    if (!ck.write(t, addr, str, err)) {
+    if (!ck.write(&t, addr, str, err)) {
         xsink->raiseException("NETWORK-ACCESS-DENIED", "the ODBC connection cannot be made as it was checked against "
             "the sandbox: %s", err.c_str());
         return -1;

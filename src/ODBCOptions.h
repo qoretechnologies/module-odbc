@@ -34,10 +34,11 @@
 #define OPT_BIGINT_STRING "bigint-string"            //!< BIGINT values bound as strings
 #define OPT_QORE_TIMEZONE "qore-timezone"            //!< timezone used for the connection
 #define OPT_FRAC_PRECISION "fractional-precision"    //!< fractional seconds precision
-#define OPT_LOGIN_TIMEOUT "login-timeout"            //!< timeout value in seconds used for logging in to the connection (connecting)
+#define OPT_LOGIN_TIMEOUT "login-timeout"               //!< timeout value in seconds used for logging in to the connection (connecting)
 #define OPT_CONN_TIMEOUT "connection-timeout"        //!< timeout value in seconds used for the connection
 #define OPT_PRESERVE_CASE "preserve-case"            //!< preserve the case of column names
 #define OPT_CONN "conn"                              //!< connection string option
+#define OPT_NO_PROCESS_DEFAULTS "no-process-defaults" //!< the connection takes no login from the process
 
 namespace odbc {
 
@@ -78,6 +79,9 @@ public:
 
     //! preserve case in column names
     bool preserve_case = false;
+
+    //! the connection takes no login from the process
+    bool no_process_defaults = false;
 };
 
 } // namespace odbc
