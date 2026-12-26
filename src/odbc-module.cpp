@@ -85,8 +85,8 @@ static DBIDriver* DBID_ODBC;
 int DBI_ODBC_CAPS =
     DBI_CAP_TRANSACTION_MANAGEMENT
 #ifdef QORE_HAVE_DBI_DESTINATION_OPTIONS
-    // the driver declares the options that choose the connection target ("conn"), so the setters of its other
-    // options are not counted as code that chose the connection (qore#8343)
+    // the driver declares the options that choose the connection target ("conn" and "no-process-defaults"), so the
+    // setters of its other options are not counted as code that chose the connection (qore#8343)
     | DBI_CAP_DESTINATION_OPTIONS
 #endif
     | DBI_CAP_CHARSET_SUPPORT
@@ -519,6 +519,16 @@ static void odbc_module_init(QoreModuleInitContext& ctx, ExceptionSink& xsink) {
 #else
     methods.registerOption(OPT_CONN, "set the ODBC connection string; it can hold credentials and is sensitive",
         stringTypeInfo);
+#endif
+    // it chooses the login of the connection
+#if defined(QORE_HAVE_DBI_SENSITIVE_OPTIONS) && defined(QORE_HAVE_DBI_DESTINATION_OPTIONS)
+    methods.registerOption(OPT_NO_PROCESS_DEFAULTS, "when True, the connection takes no login from the process: it "
+        "uses only the user name and password of the datasource, and not the ones of a DSN, the environment or files of "
+        "the client library, a Kerberos ticket or the system user", boolTypeInfo, QDBI_OPT_DESTINATION);
+#else
+    register_plain_option(OPT_NO_PROCESS_DEFAULTS, "when True, the connection takes no login from the process: it "
+        "uses only the user name and password of the datasource, and not the ones of a DSN, the environment or files of "
+        "the client library, a Kerberos ticket or the system user", boolTypeInfo);
 #endif
     register_plain_option(OPT_BIGINT_NATIVE, "sets native bigint support");
     register_plain_option(OPT_BIGINT_STRING, "sets string bigint support");

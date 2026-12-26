@@ -29,6 +29,7 @@
 #ifdef HAVE_ODBCINST
 #include "ODBCConnectTargets.h"
 #endif
+#include "ODBCProcessDefaults.h"
 
 #include <charconv>
 #include <limits>
@@ -169,6 +170,12 @@ int ODBCConnection::connect(ExceptionSink* xsink) {
     }
     SQLSetConnectAttr(dbc, SQL_ATTR_QUIET_MODE, 0, SQL_IS_POINTER);
 
+    // the code that configured the connection decides, so a new connection is made in the same way
+    bool host_values;
+    if (qore_odbc_defaults::check_chooser(ds, host_values, xsink)) {
+        return -1;
+    }
+
     // Check for interrupt before connection attempt
     if (qore_check_cancel(xsink)) {
         return -1;
@@ -176,18 +183,33 @@ int ODBCConnection::connect(ExceptionSink* xsink) {
 
     // Connect
     {
+        // exists until the connection has been made
+        qore_odbc_defaults::DriverLibrary driver_library;
         ODBCCancelHelper cancel_helper(dbc, SQL_HANDLE_DBC);
         // a connection checked against a sandbox is pinned to the checked address, also when it is made again
         QoreString pinned(QCS_UTF8);
         const QoreString* cs = &connStr;
 #if defined(QDBI_METHOD_GET_CONNECT_TARGETS) && defined(HAVE_ODBCINST)
         if (const QoreListNode* checked = ds->getCheckedConnectTargets()) {
-            if (qore_odbc_targets::checked_connection_string(connStr, checked, pinned, xsink)) {
+            if (qore_odbc_targets::checked_connection_string(connStr, checked, !host_values, driver_library, pinned,
+                xsink)) {
                 return -1;
             }
             cs = &pinned;
-        }
+        } else
 #endif
+        if (!host_values) {
+#ifdef HAVE_ODBCINST
+            if (qore_odbc_targets::own_login_connection_string(connStr, driver_library, pinned, xsink)) {
+                return -1;
+            }
+            cs = &pinned;
+#else
+            xsink->raiseException("ODBC-OPTION-ERROR", "the connection cannot use a login of the process, and this "
+                "module was built without the installer library of the driver manager, which is needed for that");
+            return -1;
+#endif
+        }
         if (checkConnectionStringLength(*cs, xsink)) {
             return -1;
         }
@@ -499,6 +521,8 @@ int ODBCConnection::setOption(const char* opt, QoreValue val, ExceptionSink* xsi
         return setConnectionTimeoutOption(val, xsink);
     } else if (!strcasecmp(opt, OPT_PRESERVE_CASE)) {
         options.preserve_case = val.getAsBool();
+    } else if (!strcasecmp(opt, OPT_NO_PROCESS_DEFAULTS)) {
+        return qore_odbc_defaults::parse_no_process_defaults(val, options.no_process_defaults, xsink);
     }
 
     return 0;
@@ -546,6 +570,10 @@ QoreValue ODBCConnection::getOption(const char* opt) {
 
     if (!strcasecmp(opt, OPT_CONN)) {
         return new QoreStringNode(options.conn);
+    }
+
+    if (!strcasecmp(opt, OPT_NO_PROCESS_DEFAULTS)) {
+        return options.no_process_defaults;
     }
 
     return QoreValue();
@@ -646,6 +674,9 @@ int ODBCConnection::envInit(ExceptionSink* xsink) {
 }
 
 int ODBCConnection::parseOptions(ExceptionSink* xsink) {
+    if (qore_odbc_defaults::wants_no_process_defaults(ds->getConnectOptions(), options.no_process_defaults, xsink)) {
+        return -1;
+    }
     ConstHashIterator hi(ds->getConnectOptions());
     while (hi.next()) {
         if (!strcasecmp(DBI_OPT_NUMBER_OPT, hi.getKey())) {
@@ -866,6 +897,9 @@ int ODBCConnection::prepareConnectionString(Datasource* ds, QoreString& connStr,
             continue;
         }
         if (!strcasecmp(OPT_PRESERVE_CASE, hi.getKey())) {
+            continue;
+        }
+        if (!strcasecmp(OPT_NO_PROCESS_DEFAULTS, hi.getKey())) {
             continue;
         }
 

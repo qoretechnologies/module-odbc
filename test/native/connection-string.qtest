@@ -20,6 +20,8 @@ class ConnectionStringTest inherits QUnit::Test {
         addTestCase("a checked connection", \checked());
         addTestCase("a checked connection with a DSN", \dsn());
         addTestCase("a connection that is not checked", \unchecked());
+        addTestCase("a connection without a login of the process", \ownLogin());
+        addTestCase("refused connections without a login of the process", \ownLoginRefused());
         set_return_value(main());
     }
 
@@ -28,6 +30,7 @@ class ConnectionStringTest inherits QUnit::Test {
         setenv("ODBC_TEST_STRING_FILE", file);
         setenv("ODBCSYSINI", tmp.path);
         setenv("ODBCINI", tmp.path + "/user.ini");
+        map unsetenv($1), ("PGSERVICE", "PGHOSTADDR", "PGGSSENCMODE", "PGREQUIREAUTH", "PGOPTIONS");
         write("odbcinst.ini", "[PostgreSQL]
 Driver = /nonexistent/psqlodbcw.so
 
@@ -36,6 +39,15 @@ Driver = /nonexistent/libmaodbc.so
 
 [MySQL]
 Driver = /nonexistent/libmyodbc9w.so
+
+[MsSql]
+Driver = /nonexistent/libmsodbcsql-18.5.so.1.1
+
+[FreeTDS]
+Driver = /nonexistent/libtdsodbc.so
+
+[Other]
+Driver = /nonexistent/libotherodbc.so
 ");
         write("user.ini", "[pg]
 Driver = PostgreSQL
@@ -63,6 +75,35 @@ NOLOCALINFILE = 0
 Driver = PostgreSQL
 Servername = 127.0.0.1
 Something = 1
+
+[mysql_plugin]
+Driver = MySQL
+SERVER = db.invalid
+UID = dsnuser
+PWD = dsnpass
+PLUGIN_DIR = /nonexistent/plugins
+DEFAULT_AUTH = x
+
+[mysql_cert]
+Driver = MySQL
+SERVER = db.invalid
+SSL-CERT = /nonexistent/cert.pem
+
+[maria_key]
+Driver = MariaDB
+SERVER = db.invalid
+TLSKEYPWD = dsnpass
+
+[mssql_trusted]
+Driver = MsSql
+Server = db.invalid
+Trusted_Connection = Yes
+
+[tds]
+Driver = FreeTDS
+Servername = section
+UID = dsnuser
+PWD = dsnpass
 
 [pg_pqopt]
 Driver = PostgreSQL
@@ -118,6 +159,149 @@ pqopt = connect_timeout=1
         assertEq("DRIVER=Any;Server=a;Server=b;Something=1;USER=user;UID=user;", ReadOnlyFile::readTextFile(file));
     }
 
+    #! connections that take no login from the process: with the option, and of sandboxed code
+    ownLogin() {
+        # none of the libraries exists, so it is not known which options the libpq of the driver has: all are given
+        const string PqOpt = "passfile='/dev/null/none' sslcert='/dev/null/none' sslkey='/dev/null/none' "
+            "sslcertmode='disable' gssencmode='disable' require_auth='!gss,!sspi' krbsrvname='none'";
+        # the connection string that is given: the one that is written, without the destination of a checked one
+        hash<string, string> pg = {
+            "DRIVER={PostgreSQL};Server=127.0.0.1;Port=11;Database=db":
+                "SERVER=127.0.0.1;PORT=11;DATABASE=db;UID=user;PWD=pass;",
+            # the login of the DSN is not used
+            "DSN=pg;ReadOnly=0": "READONLY=0;UID=user;PWD=pass;SERVERNAME=127.0.0.1;PORT=11;COMMLOG=0;",
+        };
+        foreach hash<auto> i in (pg.pairIterator()) {
+            assertEq("DRIVER={PostgreSQL};" + i.value + "PQOPT={" + PqOpt + "};",
+                connectOption(i.key, "user", "pass"), i.key);
+        }
+        assertEq("DRIVER={PostgreSQL};SERVERNAME=127.0.0.1;PORT=11;DATABASE=db;UID=user;PWD=pass;"
+            "PQOPT={hostaddr=127.0.0.1 " + PqOpt + "};",
+            connect("DRIVER={PostgreSQL};Server=127.0.0.1;Port=11;Database=db", "user", "pass", True), "checked");
+        # a list of servers
+        assertRegex("SERVER=127.0.0.1,127.0.0.2;",
+            connectOption("DRIVER={PostgreSQL};Server=127.0.0.1,127.0.0.2;Database=db", "user", "pass"));
+
+        # what the process demands, and options that are only switched off if they are there
+        setenv("PGREQUIREAUTH", "gss,password,scram-sha-256");
+        setenv("PGOPTIONS", "-c geqo=off");
+        assertRegex("require_auth='password,scram-sha-256' krbsrvname='none' options=' '",
+            connectOption("DRIVER={PostgreSQL};Server=127.0.0.1", "user", "pass"));
+        setenv("PGREQUIREAUTH", "!md5");
+        assertRegex("require_auth='!gss,!sspi,!md5'", connectOption("DRIVER={PostgreSQL};Server=127.0.0.1", "user",
+            "pass"));
+        unsetenv("PGOPTIONS");
+        unsetenv("PGREQUIREAUTH");
+        # a checked connection has the address that was checked
+        setenv("PGHOSTADDR", "127.0.0.3");
+        assertRegex("hostaddr=127.0.0.1 ", connect("DRIVER={PostgreSQL};Server=127.0.0.1", "user", "pass", True));
+        assertThrows("ODBC-OPTION-ERROR", "PGHOSTADDR", \connectOption(), ("DRIVER={PostgreSQL};Server=127.0.0.1",
+            "user", "pass"));
+        unsetenv("PGHOSTADDR");
+        foreach hash<auto> i in ({"PGSERVICE": "x", "PGGSSENCMODE": "require", "PGREQUIREAUTH": "gss"}.pairIterator()) {
+            setenv(i.key, i.value);
+            foreach code c in ((\connectOption(), string sub (string db, string user, string pass) {
+                return connect(db, user, pass, True);
+            })) {
+                assertThrows("ODBC-OPTION-ERROR", i.key, c, ("DRIVER={PostgreSQL};Server=127.0.0.1", "user", "pass"));
+            }
+            unsetenv(i.key);
+        }
+        foreach string value in ("x", "md5,!md5", "md5,md5", "md5,", "!")  {
+            setenv("PGREQUIREAUTH", value);
+            assertThrows("ODBC-OPTION-ERROR", "PGREQUIREAUTH", \connectOption(),
+                ("DRIVER={PostgreSQL};Server=127.0.0.1", "user", "pass"));
+        }
+        unsetenv("PGREQUIREAUTH");
+
+        # the login methods of plugins are not loaded
+        assertEq("DRIVER={MariaDB};SERVER=db.invalid;DB=db;UID=user;PWD={pa;ss};PLUGIN_DIR=/dev/null/none;"
+            "NOLOCALINFILE=1;", connectOption("DRIVER=MariaDB;SERVER=db.invalid;DB=db", "user", "pa;ss"));
+        assertEq("DRIVER={MariaDB};SERVER=127.0.0.1;PORT=3306;UID=user;PWD=pass;PLUGIN_DIR=/dev/null/none;"
+            "NOLOCALINFILE=1;", connect("DRIVER=MariaDB;SERVER=127.0.0.1", "user", "pass", True));
+        assertEq("DRIVER={MySQL};SERVER=db.invalid;SSL-MODE=VERIFY_IDENTITY;UID=user;PWD=pass;"
+            "PLUGIN_DIR=/dev/null/none;", connectOption("DRIVER=MySQL;SERVER=db.invalid;SSL-MODE=VERIFY_IDENTITY",
+            "user", "pass"));
+        assertEq("DRIVER={MySQL};UID=user;PWD=pass;SERVER=db.invalid;DEFAULT_AUTH=x;PLUGIN_DIR=/dev/null/none;",
+            connectOption("DSN=mysql_plugin", "user", "pass"), "the plugin directory of the DSN is not used");
+        assertRegex("SERVER=a:1,b:2;MULTI_HOST=1;", connectOption("DRIVER=MySQL;SERVER=a:1,b:2;MULTI_HOST=1", "user",
+            "pass"));
+
+        # drivers whose destination cannot be checked
+        assertEq("DRIVER={MsSql};SERVER=tcp:db.invalid,1433;ENCRYPT=yes;UID=user;PWD=pass;TRUSTED_CONNECTION=No;",
+            connectOption("DRIVER=MsSql;Server=tcp:db.invalid,1433;Encrypt=yes;Trusted_Connection=no", "user", "pass"));
+        assertEq("DRIVER={FreeTDS};SERVER=db.invalid;PORT=1433;TDS_VERSION=7.4;UID=user;PWD=pass;",
+            connectOption("DRIVER=FreeTDS;Server=db.invalid;Port=1433;TDS_Version=7.4", "user", "pass"));
+        assertEq("DRIVER={FreeTDS};UID=user;PWD=pass;SERVERNAME=section;", connectOption("DSN=tds", "user", "pass"));
+    }
+
+    #! connections that cannot be made without a login of the process
+    ownLoginRefused() {
+        hash<string, string> refused = {
+            "DRIVER={PostgreSQL};Server=/run/postgresql": "local socket",
+            "DRIVER={PostgreSQL};Server=@name": "local socket",
+            "DRIVER={PostgreSQL};Server=127.0.0.1,": "local socket",
+            "DRIVER={PostgreSQL};Server=127.0.0.1, /run/postgresql": "local socket",
+            "DRIVER={PostgreSQL}": "local socket",
+            "DRIVER={MariaDB}": "local socket",
+            "DRIVER={MariaDB};SERVER=LocalHost": "local socket",
+            "DRIVER={MariaDB};SERVER=127.0.0.1;SOCKET=/run/x.sock": "local socket",
+            "DRIVER={MariaDB};SERVER={127.0.0.1;x}": "host name or an address",
+            "DRIVER={MariaDB};SERVER=x=127.0.0.1": "host name or an address",
+            "DRIVER={MySQL};SERVER=127.0.0.1:1,localhost:2;MULTI_HOST=1": "local socket",
+            "DRIVER={MySQL};SERVER=127.0.0.1;SSL-KEY=/nonexistent/key": "SSL-KEY",
+            "DRIVER={MySQL};SERVER=127.0.0.1;PLUGIN_DIR=/nonexistent": "PLUGIN_DIR",
+            "DRIVER={MariaDB};SERVER=127.0.0.1;USE_MYCNF=1": "USE_MYCNF",
+            "DRIVER={PostgreSQL};Server=127.0.0.1;pqopt={passfile=x}": "pqopt",
+            "DRIVER={MsSql};Server=x;Trusted_Connection=yes": "TRUSTED_CONNECTION",
+            "DRIVER={MsSql};Server=x;Authentication=ActiveDirectoryIntegrated": "AUTHENTICATION",
+            "DRIVER={MsSql}": "no server",
+            "DRIVER={FreeTDS};Server=x;Trusted_Connection=yes": "TRUSTED_CONNECTION",
+            "DRIVER={FreeTDS};Servername=x": "SERVERNAME",
+            "DRIVER={Other};Server=x": "'Other'",
+            "FILEDSN=/nonexistent/x.dsn": "file DSN",
+            "missing": "not defined",
+            # another login in the DSN
+            "mysql_cert": "'SSL-CERT' of the DSN",
+            "maria_key": "'TLSKEYPWD' of the DSN",
+            "mssql_trusted": "'TRUSTED_CONNECTION' of the DSN",
+        };
+        foreach hash<auto> i in (refused.pairIterator()) {
+            remove_file();
+            assertThrows("ODBC-OPTION-ERROR", i.value, \connectOption(), (i.key, "user", "pass"), i.key);
+            assertFalse(is_file(file), i.key);
+        }
+        # a login of its own is always needed
+        foreach string db in ("DRIVER={PostgreSQL};Server=127.0.0.1;Database=db", "DRIVER={MariaDB};SERVER=127.0.0.1",
+            "DRIVER={MySQL};SERVER=127.0.0.1", "DRIVER={MsSql};Server=127.0.0.1", "DRIVER={FreeTDS};Server=127.0.0.1",
+            "pg", "DSN=pg") {
+            foreach list<*string> login in (((NOTHING, NOTHING), ("user", NOTHING), ("user", ""), ("", "pass"),
+                (NOTHING, "pass"))) {
+                remove_file();
+                string label = sprintf("%s: %y", db, login);
+                assertThrows("ODBC-OPTION-ERROR", login[0] ? "no password" : "no user name", \connectOption(),
+                    (db, login[0], login[1]), label);
+                assertFalse(is_file(file), label);
+            }
+        }
+        assertThrows("ODBC-OPTION-ERROR", "no user name", \connect(), ("DSN=pg", NOTHING, NOTHING, True), "sandboxed");
+    }
+
+    #! returns the connection string that the driver manager gets for a connection with the option
+    private string connectOption(string db, *string user, *string pass) {
+        remove_file();
+        Datasource ds({"type": "odbc", "db": db, "user": user, "pass": pass,
+            "options": {"no-process-defaults": True}});
+        try {
+            ds.open();
+        } catch (hash<ExceptionInfo> ex) {
+            if (ex.err != "ODBC-CONNECTION-ERROR") {
+                rethrow;
+            }
+        }
+        return ReadOnlyFile::readTextFile(file);
+    }
+
     #! the first address of a host
     private string address(string host = "localhost") {
         return getaddrinfo(host, NOTHING, AF_UNSPEC)[0].address;
@@ -130,7 +314,7 @@ pqopt = connect_timeout=1
     }
 
     #! returns the connection string that the driver manager gets for a connection of sandboxed code
-    private string connect(string db, *string user, *string pass) {
+    private string connect(string db, *string user, *string pass, bool own = False) {
         remove_file();
         Program p(PO_NEW_STYLE);
         p.parse("
@@ -144,6 +328,10 @@ sub try_open(hash<auto> h) {
 %ifdef HAVE_SANDBOX_RAW_DATASOURCE_POLICY
         sm.setRawDatasourcePolicy(True);
 %endif
+        # a sandbox that permits uncontrolled APIs does not limit the login
+        if (!own) {
+            sm.setUncontrolledApiPolicy(True);
+        }
         p.setSandboxManager(sm);
         try {
             p.callFunction("try_open", {"type": "odbc", "db": db, "user": user, "pass": pass});

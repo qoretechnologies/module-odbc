@@ -35,6 +35,8 @@
       are integers from 0 up (default is 60); setting the timeout to 0 means to wait indefinitely
     - \c "connection-timeout": timeout value in seconds used for the connection; possible values are integers from 0
       up (default is 60); setting the timeout to 0 means to wait indefinitely
+    - \c "no-process-defaults": a boolean; when \c True, the connection takes no login from the process, a DSN or files
+      (see @ref odbc_process_defaults); the default is \c False
     - \c "numeric-numbers": return received \c SQL_NUMERIC and \c SQL_DECIMAL values as arbitrary-precision numbers
       (Qore number values)
     - \c "optimal-numbers": return received \c SQL_NUMERIC and \c SQL_DECIMAL values as integers if possible, if not
@@ -79,4 +81,45 @@
     Login timeout option is used to set for how long the ODBC driver should wait during the initial connection phase. Connection timeout option is used to set the timeout for when the connection is open and it stops responding.
 
     Both of the options have a default value of 60 and can be set to numbers ranging from 0 up. A value of 0 means to wait indefinitely (never time out). Both \c Qore int values and integers in the form of strings can be used to set these options.
+
+    @section odbc_process_defaults Connections without a Login of the Process
+
+    An ODBC driver completes the login of a connection with values that are not the ones of the datasource: the user name
+    and password in the DSN, and values that its client library finds in the environment and the files of the process,
+    such as passwords, client certificates and Kerberos tickets.  This is what the owner of the process wants for its own
+    connections, but not for the connections of code that works for others.
+
+    A connection takes none of these if:
+    - the \c "no-process-defaults" option is \c True, or
+    - its values were chosen by code under a sandbox that does not permit uncontrolled APIs, or whose restrictions or
+      system policy deny external information or the filesystem.  The option cannot turn this off.
+
+    Then:
+    - the datasource must give a user name and a password, itself or in the connection string (\c UID and \c PWD); the
+      ones in a DSN are not used, while the other values of the DSN are
+    - the driver must be one of those below; they are recognized as described in @ref odbc_sandbox_drivers
+    - the module writes the connection string from its keys and those of its DSN as described in
+      @ref odbc_sandbox_keys, also for a connection that is not checked against a network policy; such a connection can
+      also have a list of servers with psqlODBC and with \c MULTI_HOST of the MySQL driver
+    - the connection cannot be made to a local socket, as the server could accept the system user of the process, which
+      it reads from the socket, as the login: the server must be given, and \c localhost is a socket for the drivers of
+      MySQL and MariaDB (\c 127.0.0.1 is not)
+
+    Any other connection raises \c ODBC-OPTION-ERROR before the driver is used; the message says why.
+
+    |!Driver|!What the connection does
+    |PostgreSQL (psqlODBC)|no password file, client certificate, Kerberos ticket or \c PGOPTIONS; the login methods of \c PGREQUIREAUTH stay required, without \c gss and \c sspi; \c PGSERVICE, \c PGGSSENCMODE=require and, for a connection that is not checked, \c PGHOSTADDR raise an error, as the connection string cannot override them
+    |MySQL and MariaDB (Connector/ODBC)|no login method from a plugin of the client library that asks the terminal or uses a Kerberos ticket (\c PLUGIN_DIR is set to a directory that does not exist); a DSN with a client certificate or key is refused
+    |Microsoft ODBC Driver for SQL Server|\c Trusted_Connection=No; the \c Authentication key and the keys for a client certificate are refused
+    |FreeTDS|a user name is always given, so that no Kerberos ticket is used; the \c Trusted_Connection key is refused
+
+    The option can be given as text in a datasource string, where only \c "true", \c "yes", \c "on" and \c "1", and
+    \c "false", \c "no", \c "off" and \c "0" are accepted; without a value it is \c True:
+    @code{.py}
+    Datasource ds("odbc:user/pass@DRIVER={PostgreSQL};Server=127.0.0.1;Database=db{no-process-defaults}");
+    @endcode
+
+    The option changes the login only: other settings of the client libraries, such as \c PGSSLMODE, still apply.
+
+    @since odbc 2.2
 */

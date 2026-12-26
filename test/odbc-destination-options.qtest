@@ -29,7 +29,7 @@ class OdbcDestinationOptionsTest inherits QUnit::Test {
         const Sensitive = {"conn": True};
 
         #! the options that choose the connection target, as the driver registers them
-        const Destination = ("conn",);
+        const Destination = ("conn", "no-process-defaults");
 
         #! values for the options that do not choose the connection target; another option is set to 1
         const Values = {"qore-timezone": "+01:00", "login-timeout": 5, "connection-timeout": 5,

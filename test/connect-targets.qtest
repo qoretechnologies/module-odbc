@@ -518,7 +518,7 @@ Servername = %s
 
     private assertAllowed(hash<auto> r, string label) {
         # the check allowed the connection: it failed after the check (the driver cannot be loaded), or connected
-        assertTrue(r.ok || (r.err && r.err != "NETWORK-ACCESS-DENIED"), label + ": " + make_json(r - "desc"));
+        assertTrue(r.ok || r.err == "ODBC-CONNECTION-ERROR", label + ": " + make_json(r - "desc"));
     }
 
     private assertDenied(hash<auto> r, string label) {

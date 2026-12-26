@@ -57,6 +57,8 @@ class ConnectionLengthTest inherits QUnit::Test {
 %ifdef HAVE_SANDBOX_RAW_DATASOURCE_POLICY
         sm.setRawDatasourcePolicy(True);
 %endif
+        # the connection has no login
+        sm.setUncontrolledApiPolicy(True);
         p.setSandboxManager(sm);
         string start = "DRIVER=PostgreSQL;Servername=127.0.0.1;Port=1;ConnSettings=";
         int added = "{}PQOPT={hostaddr=127.0.0.1};".size();

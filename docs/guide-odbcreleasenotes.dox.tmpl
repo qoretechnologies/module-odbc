@@ -4,6 +4,14 @@
 
     @tableofcontents
 
+    @section odbcv2_2_0 odbc Driver Version 2.2.0
+
+    - added the \c "no-process-defaults" option: the connection takes no login from the process, a DSN or files, but
+      only the one of the datasource (see @ref odbc_process_defaults)
+    - a connection whose values were chosen by code under a sandbox that does not permit uncontrolled APIs is made as if
+      it had this option; <b>compatibility</b>: it must have a user name and a password, also if its DSN has them, and
+      it cannot be made to a local socket (see @ref odbc_process_defaults)
+
     @section odbcv2_1_2 odbc Driver Version 2.1.2
 
     - a connection string of more than 32767 bytes, the most that the ODBC API can take, is refused with

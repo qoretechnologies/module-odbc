@@ -69,3 +69,4 @@ Connection strings
 ``python3 test/native/run-connection-string.py build-debug/odbc-api-$(qore --latest-module-api).qmod`` checks the
 connection string that the module gives to the driver manager, for connections of sandboxed code and others. The
 interposer ``connection-string.cpp`` writes it to a file and refuses the connection, so no driver is needed.
+``../odbc-process-defaults.qtest`` checks with the real drivers of PostgreSQL and MariaDB which login arrives.

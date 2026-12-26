@@ -18,6 +18,8 @@
 
     Connections whose values were chosen by code that no such sandbox governs are made as before.
 
+    A connection of code under a sandbox also has to have a login of its own: see @ref odbc_process_defaults.
+
     @section odbc_sandbox_drivers Drivers
 
     The driver is the \c DRIVER of the connection string, which must be a driver name from \c odbcinst.ini, or the one
@@ -83,10 +85,11 @@
     @section odbc_sandbox_options Driver Options
 
     The connection is checked against the policy of the code that chose it.  In a %Qore version with DBI destination
-    options (\c QORE_HAVE_DBI_DESTINATION_OPTIONS), the driver declares that the \c "conn" option chooses the
-    connection target (\c DBI_CAP_DESTINATION_OPTIONS): code that sets it has chosen the connection, and code that
-    only sets another option of a datasource that other code configured has not, so its sandbox does not check the
-    open.  With an older %Qore version, the setter of any option counts as code that chose the connection.
+    options (\c QORE_HAVE_DBI_DESTINATION_OPTIONS), the driver declares that the options \c "conn" and
+    \c "no-process-defaults" choose the connection (\c DBI_CAP_DESTINATION_OPTIONS): code that sets one of them has
+    chosen the connection, and code that only sets another option of a datasource that other code configured has not,
+    so its sandbox does not check the open. With an older %Qore version, the setter of any option counts as code that
+    chose the connection.
 
     @since odbc 2.0
 */
