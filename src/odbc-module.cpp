@@ -460,6 +460,8 @@ static void odbc_module_init(QoreModuleInitContext& ctx, ExceptionSink& xsink) {
     methods.add(QDBI_METHOD_STMT_BIND_PLACEHOLDERS, odbc_stmt_bind_placeholders);
     methods.add(QDBI_METHOD_STMT_BIND_VALUES, odbc_stmt_bind_values);
     methods.add(QDBI_METHOD_STMT_EXEC, odbc_stmt_exec);
+    // describe() uses SQLNumResultCols and SQLDescribeCol on the handle from SQLPrepare.
+    methods.add(QDBI_METHOD_STMT_EXEC_DESCRIBE, odbc_stmt_define);
     methods.add(QDBI_METHOD_STMT_DEFINE, odbc_stmt_define);
     methods.add(QDBI_METHOD_STMT_FETCH_ROW, odbc_stmt_fetch_row);
     methods.add(QDBI_METHOD_STMT_FETCH_ROWS, odbc_stmt_fetch_rows);

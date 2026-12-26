@@ -21,20 +21,17 @@
     type code. The ODBC driver also reports column nullability. See the API reference for the
     return format and @ref odbcbindguide for SQL-to-%Qore type mappings.
 
-    This example assumes \c ds is an open datasource and the database contains a \c users table
-    with \c id and \c name columns. The false predicate avoids fetching table contents while
-    retaining the result-column descriptions:
+    Before execution, the driver uses \c SQLNumResultCols and \c SQLDescribeCol on the prepared statement.
+    SQL without result columns gives an empty hash. If the underlying ODBC driver cannot report metadata
+    before execution, its error is returned to the caller. The application can explicitly execute the
+    statement and then describe the result.
 
-    Obtain a statement with @ref Qore::SQL::Datasource::getSQLStatement(), set its SQL with
-    @ref Qore::SQL::SQLStatement::prepare(), execute it with @ref Qore::SQL::SQLStatement::exec(),
-    and read the column descriptions with @ref Qore::SQL::SQLStatement::describe(). Close the
-    statement with @ref Qore::SQL::SQLStatement::close() when it is no longer needed.
+    This example reads metadata for two columns of the \c users table without executing the query.
 
     @code{.py}
 SQLStatement stmt = ds.getSQLStatement();
 on_exit stmt.close();
-stmt.prepare("SELECT id, name FROM users WHERE 1 = 0");
-stmt.exec();
+stmt.prepare("SELECT id, name FROM users");
 hash<auto> columns = stmt.describe();
 printf("%Y\n", columns);
     @endcode
