@@ -106,6 +106,50 @@ static inline std::string quote_value(const std::string& v) {
     return needs_braces(v) ? brace(v) : v;
 }
 
+//! returns true if a value has no character other than white space
+/** Drivers remove white space around a value, also in braces, so that nothing is left of such a value.
+*/
+static inline bool is_blank(const std::string& v) {
+    for (char c : v) {
+        if (!isspace(static_cast<unsigned char>(c))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+//! decodes a password without braces as psqlODBC does, but accepts only valid codes
+/** psqlODBC reads a '+' as a blank and a '%' with the two characters after it as the code of a byte, whatever they are.
+    A code of 0 would end the password.
+
+    @return false if there is an invalid code; \a v is undefined then
+*/
+static inline bool decode_password(std::string& v) {
+    auto digit = [](char c) -> int {
+        return c >= '0' && c <= '9' ? c - '0'
+            : c >= 'a' && c <= 'f' ? c - 'a' + 10
+            : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+    };
+    std::string rv;
+    for (size_t i = 0; i < v.size(); ++i) {
+        if (v[i] == '+') {
+            rv += ' ';
+        } else if (v[i] == '%') {
+            int high = i + 2 < v.size() ? digit(v[i + 1]) : -1;
+            int low = high >= 0 ? digit(v[i + 2]) : -1;
+            if (low < 0 || !(high || low)) {
+                return false;
+            }
+            rv += static_cast<char>(high * 16 + low);
+            i += 2;
+        } else {
+            rv += v[i];
+        }
+    }
+    v = rv;
+    return true;
+}
+
 //! parses a connection string: <tt>key=value;...</tt>, a value in braces can contain ';' (and "}}" for '}')
 /** @param s the connection string
     @param kv the keys (in upper case) and values are added here

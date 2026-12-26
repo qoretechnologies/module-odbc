@@ -19,11 +19,15 @@ def main():
     root = Path(__file__).resolve().parent
     with tempfile.TemporaryDirectory(prefix='odbc-connection-string-') as temp:
         library = Path(temp) / 'string.so'
-        subprocess.run(['c++', '-std=c++17', '-g', '-Wall', '-Wextra', '-Werror', '-shared', '-fPIC',
-                        str(root / 'connection-string.cpp'), '-o', str(library)], check=True)
+        # the module recognizes a driver by the name of its library
+        client = Path(temp) / 'libmaodbc.so'
+        for source, target in (('connection-string.cpp', library), ('mariadb-client.cpp', client)):
+            subprocess.run(['c++', '-std=c++17', '-g', '-Wall', '-Wextra', '-Werror', '-shared', '-fPIC',
+                            str(root / source), '-o', str(target)], check=True)
+        env = dict(os.environ, LD_PRELOAD=str(library), ODBC_TEST_MARIADB_LIBRARY=str(client))
         result = subprocess.run([os.environ.get('QORE_BINARY', 'qore'), '--exec-mode=' + args.mode, '-b',
                                  '--enable-debug', '-l', str(module), str(root / 'connection-string.qtest')],
-                                env=dict(os.environ, LD_PRELOAD=str(library)), capture_output=True, text=True,
+                                env=env, capture_output=True, text=True,
                                 errors='replace', timeout=240)
         if result.returncode:
             raise AssertionError(redact(result.stdout + result.stderr))

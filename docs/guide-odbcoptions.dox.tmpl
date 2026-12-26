@@ -96,7 +96,10 @@
 
     Then:
     - the datasource must give a user name and a password, itself or in the connection string (\c UID and \c PWD); the
-      ones in a DSN are not used, while the other values of the DSN are
+      ones in a DSN are not used, while the other values of the DSN are; neither of them can be only white space
+    - with psqlODBC, a password that is not in braces is encoded, as for every connection with this driver: \c + is a
+      blank, and \c % with two hexadecimal digits is the code of a character; here, a \c % that is not followed by two
+      such digits, or by \c 00, is refused.  Write \c %2B for \c + and \c %25 for \c %
     - the driver must be one of those below; they are recognized as described in @ref odbc_sandbox_drivers
     - the module writes the connection string from its keys and those of its DSN as described in
       @ref odbc_sandbox_keys, also for a connection that is not checked against a network policy; such a connection can
@@ -109,9 +112,16 @@
 
     |!Driver|!What the connection does
     |PostgreSQL (psqlODBC)|no password file, client certificate, Kerberos ticket or \c PGOPTIONS; the login methods of \c PGREQUIREAUTH stay required, without \c gss and \c sspi; \c PGSERVICE, \c PGGSSENCMODE=require and, for a connection that is not checked, \c PGHOSTADDR raise an error, as the connection string cannot override them
-    |MySQL and MariaDB (Connector/ODBC)|no login method from a plugin of the client library that asks the terminal or uses a Kerberos ticket (\c PLUGIN_DIR is set to a directory that does not exist); a DSN with a client certificate or key is refused
+    |MySQL and MariaDB (Connector/ODBC)|no plugin for a login method is loaded for the connection (\c PLUGIN_DIR is set to a directory that does not exist), so that the server cannot ask for a method that asks the terminal or uses a Kerberos ticket, unless the process has loaded it already, see below; a DSN with a client certificate or key is refused
     |Microsoft ODBC Driver for SQL Server|\c Trusted_Connection=No; the \c Authentication key and the keys for a client certificate are refused
     |FreeTDS|a user name is always given, so that no Kerberos ticket is used; the \c Trusted_Connection key is refused
+
+    The client libraries of MySQL and MariaDB use a plugin that is loaded already, whatever the plugin directory is.
+    With the MariaDB driver, a connection is refused if the process has loaded a known login method that asks the
+    terminal or uses a login of the process, for example with \c LIBMYSQL_PLUGINS or for another connection.  This cannot
+    be checked for a method that is loaded between this check and the login, for one with another name, for a driver that
+    does not export its client library, and for the MySQL driver: do not load such plugins in a process that makes
+    connections for sandboxed code.
 
     The option can be given as text in a datasource string, where only \c "true", \c "yes", \c "on" and \c "1", and
     \c "false", \c "no", \c "off" and \c "0" are accepted; without a value it is \c True:

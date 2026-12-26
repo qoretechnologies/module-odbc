@@ -22,6 +22,9 @@ class ConnectionStringTest inherits QUnit::Test {
         addTestCase("a connection that is not checked", \unchecked());
         addTestCase("a connection without a login of the process", \ownLogin());
         addTestCase("refused connections without a login of the process", \ownLoginRefused());
+        addTestCase("a password for psqlODBC without a login of the process", \encodedPassword());
+        addTestCase("a blank login without a login of the process", \blankLogin());
+        addTestCase("login methods that the process has loaded", \loadedPlugins());
         set_return_value(main());
     }
 
@@ -48,6 +51,9 @@ Driver = /nonexistent/libtdsodbc.so
 
 [Other]
 Driver = /nonexistent/libotherodbc.so
+
+[MariaClient]
+Driver = " + ENV.ODBC_TEST_MARIADB_LIBRARY + "
 ");
         write("user.ini", "[pg]
 Driver = PostgreSQL
@@ -167,15 +173,15 @@ pqopt = connect_timeout=1
         # the connection string that is given: the one that is written, without the destination of a checked one
         hash<string, string> pg = {
             "DRIVER={PostgreSQL};Server=127.0.0.1;Port=11;Database=db":
-                "SERVER=127.0.0.1;PORT=11;DATABASE=db;UID=user;PWD=pass;",
+                "SERVER=127.0.0.1;PORT=11;DATABASE=db;UID=user;PWD={pass};",
             # the login of the DSN is not used
-            "DSN=pg;ReadOnly=0": "READONLY=0;UID=user;PWD=pass;SERVERNAME=127.0.0.1;PORT=11;COMMLOG=0;",
+            "DSN=pg;ReadOnly=0": "READONLY=0;UID=user;PWD={pass};SERVERNAME=127.0.0.1;PORT=11;COMMLOG=0;",
         };
         foreach hash<auto> i in (pg.pairIterator()) {
             assertEq("DRIVER={PostgreSQL};" + i.value + "PQOPT={" + PqOpt + "};",
                 connectOption(i.key, "user", "pass"), i.key);
         }
-        assertEq("DRIVER={PostgreSQL};SERVERNAME=127.0.0.1;PORT=11;DATABASE=db;UID=user;PWD=pass;"
+        assertEq("DRIVER={PostgreSQL};SERVERNAME=127.0.0.1;PORT=11;DATABASE=db;UID=user;PWD={pass};"
             "PQOPT={hostaddr=127.0.0.1 " + PqOpt + "};",
             connect("DRIVER={PostgreSQL};Server=127.0.0.1;Port=11;Database=db", "user", "pass", True), "checked");
         # a list of servers
@@ -285,6 +291,119 @@ pqopt = connect_timeout=1
             }
         }
         assertThrows("ODBC-OPTION-ERROR", "no user name", \connect(), ("DSN=pg", NOTHING, NOTHING, True), "sandboxed");
+    }
+
+    #! psqlODBC decodes a password without braces: the one that is checked must be the one that it uses
+    encodedPassword() {
+        const string Db = "DRIVER={PostgreSQL};Server=127.0.0.1";
+        # the password as it is given, and the one that the driver uses, or nothing if it is refused
+        hash<string, *string> passwords = {
+            "pass": "pass",
+            "a%2Bb": "a+b",
+            "a+b": "a b",
+            "%7bx%7D": "{x}}",
+            "%2525": "%25",
+            "%c3%A4": "ä",
+            "%20x": " x",
+            "%00": NOTHING,
+            "%00pass": NOTHING,
+            "pa%00ss": NOTHING,
+            "pass%00": NOTHING,
+            "%": NOTHING,
+            "%2": NOTHING,
+            "a%2": NOTHING,
+            "%2g": NOTHING,
+            "%g2": NOTHING,
+            "%+1": NOTHING,
+            "%%41": NOTHING,
+            "% 1": NOTHING,
+            "+": NOTHING,
+            "%20+": NOTHING,
+            "%0a": NOTHING,
+        };
+        # the ways to give it: with the datasource, or in the connection string, with either name of the key
+        hash<string, code> ways = {
+            "datasource": string sub (string pass) { return connectOption(Db, "user", pass); },
+            "sandboxed": string sub (string pass) { return connect(Db, "user", pass, True); },
+            "PWD": string sub (string pass) { return connectOption(Db + ";PWD=" + pass, "user"); },
+            "Password": string sub (string pass) { return connectOption(Db + ";Password=" + pass, "user"); },
+        };
+        foreach hash<auto> way in (ways.pairIterator()) {
+            foreach hash<auto> i in (passwords.pairIterator()) {
+                string label = way.key + ": " + i.key;
+                if (exists i.value) {
+                    string str = way.value(i.key);
+                    assertTrue(str.find(";" + (way.key == "Password" ? "PASSWORD" : "PWD") + "={" + i.value + "};") > 0,
+                        label + ": " + str);
+                    continue;
+                }
+                remove_file();
+                try {
+                    way.value(i.key);
+                    fail(label + ": not refused");
+                } catch (hash<ExceptionInfo> ex) {
+                    assertEq("ODBC-OPTION-ERROR", ex.err, label);
+                    assertRegex("not encoded correctly|no password", ex.desc, label);
+                }
+                assertFalse(is_file(file), label);
+            }
+        }
+        # a value in braces is not encoded
+        assertRegex(";PWD=\\{%00\\};", connectOption(Db + ";PWD={%00}", "user"));
+        # the message does not show the password
+        assertThrows("ODBC-OPTION-ERROR", "^((?!secret).)*$", \connectOption(), (Db, "user", "secret%00"));
+    }
+
+    #! the drivers can take white space as a missing value
+    blankLogin() {
+        foreach string db in ("DRIVER={PostgreSQL};Server=127.0.0.1", "DRIVER={MariaDB};SERVER=127.0.0.1",
+            "DRIVER={MySQL};SERVER=127.0.0.1", "DRIVER={MsSql};Server=127.0.0.1", "DRIVER={FreeTDS};Server=127.0.0.1") {
+            foreach string blank in (" ", "\t", "\n", " \r\n\v\f ") {
+                string label = sprintf("%s: %y", db, blank);
+                remove_file();
+                assertThrows("ODBC-OPTION-ERROR", "no user name", \connectOption(), (db, blank, "pass"), label);
+                assertThrows("ODBC-OPTION-ERROR", "no password", \connectOption(), (db, "user", blank), label);
+                assertThrows("ODBC-OPTION-ERROR", "no user name", \connectOption(),
+                    (db + ";UID={" + blank + "};PWD=pass"), label);
+                assertThrows("ODBC-OPTION-ERROR", "no password", \connectOption(),
+                    (db + ";UID=user;PWD={" + blank + "}"), label);
+                assertFalse(is_file(file), label);
+            }
+            # white space in a value stays
+            assertRegex("=\\{? user\\}?;", connectOption(db, " user", "pass"), db);
+        }
+    }
+
+    #! the client library uses a login method that is loaded, whatever its plugin directory is
+    loadedPlugins() {
+        const string Db = "DRIVER={MariaClient};SERVER=127.0.0.1";
+        string log = tmp.path + "/plugins";
+        setenv("ODBC_TEST_PLUGIN_FILE", log);
+        on_exit {
+            unsetenv("ODBC_TEST_PLUGIN_FILE");
+            unsetenv("ODBC_TEST_LOADED_PLUGIN");
+        }
+        assertRegex("PLUGIN_DIR=/dev/null/none;", connectOption(Db, "user", "pass"));
+        # the methods that use only the user name and password are loaded with the directory of the process, and the
+        # other ones are never looked for there
+        list<string> calls = ReadOnlyFile::readTextFile(log).split("\n");
+        assertTrue(inlist("caching_sha2_password", calls), sprintf("%y", calls));
+        assertTrue(inlist("auth_gssapi_client, no directory", calls), sprintf("%y", calls));
+        assertFalse(inlist("auth_gssapi_client", calls), sprintf("%y", calls));
+
+        foreach string name in ("auth_gssapi_client", "dialog", "authentication_kerberos_client",
+            "authentication_ldap_sasl_client", "authentication_oci_client", "authentication_openid_connect_client",
+            "authentication_webauthn_client", "authentication_fido_client", "authentication_windows_client") {
+            setenv("ODBC_TEST_LOADED_PLUGIN", name);
+            remove_file();
+            assertThrows("ODBC-OPTION-ERROR", name, \connectOption(), (Db, "user", "pass"), name);
+            assertThrows("ODBC-OPTION-ERROR", name, \connect(), (Db, "user", "pass", True), name + ", sandboxed");
+            assertFalse(is_file(file), name);
+            # other connections are not limited
+            assertRegex("UID=user", connect(Db, "user", "pass"), name);
+        }
+        setenv("ODBC_TEST_LOADED_PLUGIN", "client_ed25519");
+        assertRegex("UID=user", connectOption(Db, "user", "pass"));
     }
 
     #! returns the connection string that the driver manager gets for a connection with the option

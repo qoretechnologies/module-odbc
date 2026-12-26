@@ -447,6 +447,7 @@ Datasource sub create(hash<auto> conf) {
         addTestCase("the login of a DSN", \dsnTest());
         addTestCase("the option as text", \optionTextTest());
         addTestCase("the option of an open connection", \openOptionTest());
+        addTestCase("an encoded password for psqlODBC", \encodedPasswordTest());
         addTestCase("a pool", \poolTest());
         addTestCase("the client certificate of the process", \certificateTest());
         addTestCase("login methods, PostgreSQL", \methodTest());
@@ -665,6 +666,42 @@ nothing sub open(string str) {
                     checkRefused(label, ex);
                     assertRegex(i.value == "on" ? "no user name" : "must be a boolean", ex.desc ?? "", label);
                 }
+            }
+        }
+    }
+
+    #! the driver decodes a password without braces; no value that it uses comes from the process
+    encodedPasswordTest() {
+        needDriver("PgTest");
+        setenv("PGPASSWORD", "env-pass");
+        on_exit unsetenv("PGPASSWORD");
+        # the password as it is given and the one that arrives, or nothing if it is refused
+        hash<string, *string> passwords = {
+            "a%2Bb": "a+b",
+            "a+b": "a b",
+            "%c3%A4": "ä",
+            "ä": "ä",
+            "{%00}": "%00",
+            "%00": NOTHING,
+            "%00pass": NOTHING,
+            "+": NOTHING,
+            "%2": NOTHING,
+        };
+        foreach string way in ("trusted, option True", "sandboxed") {
+            foreach hash<auto> i in (passwords.pairIterator()) {
+                string label = way + ": " + i.key;
+                *hash<ExceptionInfo> ex = connect(way, {"db": "DSN=pg;UID=own-user;PWD=" + i.key});
+                hash<PgLogin> login = listener.take();
+                assertEq(i.value, login.password, label + ", in the string: " + (ex.desc ?? ""));
+                assertEq(exists i.value ? "ODBC-CONNECTION-ERROR" : "ODBC-OPTION-ERROR", ex.err, label);
+                if (i.key =~ /^{/) {
+                    continue;
+                }
+                ex = connect(way, {"db": "pg", "user": "own-user", "pass": i.key});
+                assertEq(i.value, listener.take().password, label + ", of the datasource: " + (ex.desc ?? ""));
+            }
+            foreach hash<auto> conf in (({"user": " ", "pass": "own-pass"}, {"user": "own-user", "pass": "\n"})) {
+                checkRefused(way + ", blank", connect(way, {"db": "pg"} + conf));
             }
         }
     }

@@ -54,6 +54,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <set>
 #include <string>
 #include <strings.h>
@@ -418,26 +419,51 @@ static inline bool add_libpq_options(const DriverLibrary& lib, bool pinned, std:
 //! Loads the login methods that use only the user name and password into the client library of MariaDB
 /** They are plugins, and the connection gets a plugin directory that cannot exist, so that the server cannot name a
     method that uses a login of the process.  A method that cannot be loaded here is not available.
+
+    The client library uses a plugin that is loaded already whatever the directory is, so there must be none that uses a
+    login of the process.  Nothing is loaded or checked if the client library is a hidden part of the driver.
+
+    @param lib the driver
+    @param err set to the reason if the connection cannot be made in this way
+
+    @return false if the connection cannot be made in this way
 */
-static inline void load_mariadb_plugins(const DriverLibrary& lib) {
+static inline bool load_mariadb_plugins(const DriverLibrary& lib, std::string& err) {
     auto init = lib.get<void* (*)(void*)>("mysql_init");
+    auto options = lib.get<int (*)(void*, int, const void*)>("mysql_options");
     auto find = lib.get<void* (*)(void*, const char*, int)>("mysql_client_find_plugin");
     auto close = lib.get<void (*)(void*)>("mysql_close");
-    if (!init || !find || !close) {
-        return;
+    if (!init || !options || !find || !close) {
+        return true;
     }
-    void* db = init(nullptr);
+    std::unique_ptr<void, void (*)(void*)> db(init(nullptr), close);
     if (!db) {
-        return;
+        err = "the client library of the driver could not be initialized";
+        return false;
     }
     // MYSQL_CLIENT_AUTHENTICATION_PLUGIN
     constexpr int authentication = 2;
     for (const char* name : {"caching_sha2_password", "sha256_password", "client_ed25519", "mysql_clear_password",
             "parsec"}) {
         // finds the plugin or loads it
-        find(db, name, authentication);
+        find(db.get(), name, authentication);
     }
-    close(db);
+    // MYSQL_PLUGIN_DIR: from here, only a plugin that is loaded already is found
+    constexpr int plugin_dir = 22;
+    if (options(db.get(), plugin_dir, NoFile)) {
+        err = "the plugin directory of the client library could not be set";
+        return false;
+    }
+    for (const char* name : {"auth_gssapi_client", "dialog", "authentication_kerberos_client",
+            "authentication_ldap_sasl_client", "authentication_oci_client", "authentication_openid_connect_client",
+            "authentication_webauthn_client", "authentication_fido_client", "authentication_windows_client"}) {
+        if (find(db.get(), name, authentication)) {
+            err = std::string("the process has loaded the login method '") + name + "' into the client library of the "
+                "driver, where the server could ask for it";
+            return false;
+        }
+    }
+    return true;
 }
 
 }  // namespace qore_odbc_defaults

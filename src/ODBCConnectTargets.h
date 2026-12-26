@@ -553,10 +553,27 @@ public:
     }
 
     //! checks that a connection that takes no login from the process has its own one; returns false with err set if not
-    bool checkLogin(std::string& err) const {
+    /** A password that psqlODBC would decode is decoded here and written in braces, so that the one that is checked is
+        the one that the driver uses.
+    */
+    bool checkLogin(std::string& err) {
+        if (kind == DK_POSTGRESQL) {
+            for (Entry& e : entries) {
+                if (e.option != "PWD" || e.braced) {
+                    continue;
+                }
+                if (!odbc_connstr::decode_password(e.value)) {
+                    err = "the password is not encoded correctly: this driver reads '+' as a blank and '%' with two "
+                        "hexadecimal digits, which cannot be 00, as the code of a character; write %2B for '+' and "
+                        "%25 for '%'";
+                    return false;
+                }
+                e.braced = true;
+            }
+        }
         for (const char* option : {"UID", "PWD"}) {
-            // the login of a DSN is never read, see add()
-            if (get(option).empty()) {
+            // the login of a DSN is never read, see add(); the drivers can take a blank value as a missing one
+            if (odbc_connstr::is_blank(get(option))) {
                 err = std::string("the connection has no ") + (*option == 'U' ? "user name" : "password")
                     + ", which must be given; the login of a DSN is not used";
                 return false;
@@ -593,7 +610,9 @@ public:
             case DK_POSTGRESQL:
                 return qore_odbc_defaults::add_libpq_options(lib, pinned, pqopt, err);
             case DK_MARIADB:
-                qore_odbc_defaults::load_mariadb_plugins(lib);
+                if (!qore_odbc_defaults::load_mariadb_plugins(lib, err)) {
+                    return false;
+                }
                 // fall through
             case DK_MYSQL:
                 // the login methods that use a login of the process are plugins
