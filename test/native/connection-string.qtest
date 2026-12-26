@@ -111,6 +111,12 @@ Servername = section
 UID = dsnuser
 PWD = dsnpass
 
+[pg_quoted]
+Driver = PostgreSQL
+Servername = 127.0.0.1
+Password = a;b
+ConnSettings = {x
+
 [pg_pqopt]
 Driver = PostgreSQL
 Servername = 127.0.0.1
@@ -155,6 +161,10 @@ pqopt = connect_timeout=1
         assertThrows("NETWORK-ACCESS-DENIED", "can only be 1", \connect(), "DSN=maria_files;NOLOCALINFILE=0");
         assertThrows("NETWORK-ACCESS-DENIED", "'SOMETHING' of the DSN", \connect(), "other_key");
         assertThrows("NETWORK-ACCESS-DENIED", "pqopt", \connect(), "pg_pqopt");
+        # values of a DSN that would end or start something else in a connection string
+        string quoted = connect("DSN=pg_quoted", "user");
+        assertRegex(";PASSWORD=\\{a;b\\};", quoted);
+        assertRegex(";CONNSETTINGS=\\{\\{x\\};", quoted);
     }
 
     #! a connection of code without a sandbox is passed on as before
@@ -173,15 +183,15 @@ pqopt = connect_timeout=1
         # the connection string that is given: the one that is written, without the destination of a checked one
         hash<string, string> pg = {
             "DRIVER={PostgreSQL};Server=127.0.0.1;Port=11;Database=db":
-                "SERVER=127.0.0.1;PORT=11;DATABASE=db;UID=user;PWD={pass};",
+                "SERVER=127.0.0.1;PORT=11;DATABASE=db;UID=user;PWD=pass;",
             # the login of the DSN is not used
-            "DSN=pg;ReadOnly=0": "READONLY=0;UID=user;PWD={pass};SERVERNAME=127.0.0.1;PORT=11;COMMLOG=0;",
+            "DSN=pg;ReadOnly=0": "READONLY=0;UID=user;PWD=pass;SERVERNAME=127.0.0.1;PORT=11;COMMLOG=0;",
         };
         foreach hash<auto> i in (pg.pairIterator()) {
             assertEq("DRIVER={PostgreSQL};" + i.value + "PQOPT={" + PqOpt + "};",
                 connectOption(i.key, "user", "pass"), i.key);
         }
-        assertEq("DRIVER={PostgreSQL};SERVERNAME=127.0.0.1;PORT=11;DATABASE=db;UID=user;PWD={pass};"
+        assertEq("DRIVER={PostgreSQL};SERVERNAME=127.0.0.1;PORT=11;DATABASE=db;UID=user;PWD=pass;"
             "PQOPT={hostaddr=127.0.0.1 " + PqOpt + "};",
             connect("DRIVER={PostgreSQL};Server=127.0.0.1;Port=11;Database=db", "user", "pass", True), "checked");
         # a list of servers
@@ -296,30 +306,32 @@ pqopt = connect_timeout=1
     #! psqlODBC decodes a password without braces: the one that is checked must be the one that it uses
     encodedPassword() {
         const string Db = "DRIVER={PostgreSQL};Server=127.0.0.1";
-        # the password as it is given, and the one that the driver uses, or nothing if it is refused
-        hash<string, *string> passwords = {
-            "pass": "pass",
-            "a%2Bb": "a+b",
-            "a+b": "a b",
-            "%7bx%7D": "{x}}",
-            "%2525": "%25",
-            "%c3%A4": "ä",
-            "%20x": " x",
-            "%00": NOTHING,
-            "%00pass": NOTHING,
-            "pa%00ss": NOTHING,
-            "pass%00": NOTHING,
-            "%": NOTHING,
-            "%2": NOTHING,
-            "a%2": NOTHING,
-            "%2g": NOTHING,
-            "%g2": NOTHING,
-            "%+1": NOTHING,
-            "%%41": NOTHING,
-            "% 1": NOTHING,
-            "+": NOTHING,
-            "%20+": NOTHING,
-            "%0a": NOTHING,
+        # the password as it is given, and if it is accepted: the driver gets it unchanged and decodes it
+        hash<string, bool> passwords = {
+            "pass": True,
+            "a%2Bb": True,
+            "a+b": True,
+            "%7bx%7D": True,
+            "%3b%7D": True,
+            "%7bx%3By%7d": True,
+            "%2525": True,
+            "%c3%A4": True,
+            "%20x": True,
+            "%00": False,
+            "%00pass": False,
+            "pa%00ss": False,
+            "pass%00": False,
+            "%": False,
+            "%2": False,
+            "a%2": False,
+            "%2g": False,
+            "%g2": False,
+            "%+1": False,
+            "%%41": False,
+            "% 1": False,
+            "+": False,
+            "%20+": False,
+            "%0a": False,
         };
         # the ways to give it: with the datasource, or in the connection string, with either name of the key
         hash<string, code> ways = {
@@ -331,9 +343,9 @@ pqopt = connect_timeout=1
         foreach hash<auto> way in (ways.pairIterator()) {
             foreach hash<auto> i in (passwords.pairIterator()) {
                 string label = way.key + ": " + i.key;
-                if (exists i.value) {
+                if (i.value) {
                     string str = way.value(i.key);
-                    assertTrue(str.find(";" + (way.key == "Password" ? "PASSWORD" : "PWD") + "={" + i.value + "};") > 0,
+                    assertTrue(str.find(";" + (way.key == "Password" ? "PASSWORD" : "PWD") + "=" + i.key + ";") > 0,
                         label + ": " + str);
                     continue;
                 }
@@ -348,6 +360,8 @@ pqopt = connect_timeout=1
                 assertFalse(is_file(file), label);
             }
         }
+        # a '}' in a value without braces has no meaning, also beside a code
+        assertRegex(";PWD=a\\}%20b\\};", connectOption(Db + ";PWD=a}%20b}", "user"));
         # a value in braces is not encoded
         assertRegex(";PWD=\\{%00\\};", connectOption(Db + ";PWD={%00}", "user"));
         # the message does not show the password

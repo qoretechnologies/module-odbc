@@ -553,22 +553,27 @@ public:
     }
 
     //! checks that a connection that takes no login from the process has its own one; returns false with err set if not
-    /** A password that psqlODBC would decode is decoded here and written in braces, so that the one that is checked is
-        the one that the driver uses.
+    /** A password that psqlODBC decodes is decoded here with strict rules, so that the one that is checked is the one
+        that the driver uses; the driver is given the encoded text.
     */
     bool checkLogin(std::string& err) {
         if (kind == DK_POSTGRESQL) {
-            for (Entry& e : entries) {
+            for (const Entry& e : entries) {
                 if (e.option != "PWD" || e.braced) {
                     continue;
                 }
-                if (!odbc_connstr::decode_password(e.value)) {
+                // only checked here: the driver is given the encoded text and decodes it to the same value
+                std::string password = e.value;
+                if (!odbc_connstr::decode_password(password)) {
                     err = "the password is not encoded correctly: this driver reads '+' as a blank and '%' with two "
                         "hexadecimal digits, which cannot be 00, as the code of a character; write %2B for '+' and "
                         "%25 for '%'";
                     return false;
                 }
-                e.braced = true;
+                if (odbc_connstr::is_blank(password)) {
+                    err = "the connection has no password, which must be given; the login of a DSN is not used";
+                    return false;
+                }
             }
         }
         for (const char* option : {"UID", "PWD"}) {
@@ -892,8 +897,10 @@ private:
         if (kind != DK_POSTGRESQL) {
             v = odbc_connstr::quote_value(value);
         } else if (key == "PWD" || key == "PASSWORD" || key == "CONNSETTINGS" || key == "A6") {
-            // psqlODBC decodes a value without braces: it must stay as it was given
-            v = braced ? odbc_connstr::brace(value) : odbc_connstr::quote_value(value);
+            // psqlODBC decodes a value without braces: it must stay as it was given.  Such a value of a connection
+            // string has no ';' and no '{' at its start, and a '}' in it has no meaning; one of a DSN can have them
+            bool as_given = !braced && value.find(';') == std::string::npos && value.compare(0, 1, "{");
+            v = as_given ? value : odbc_connstr::brace(value);
         } else {
             // psqlODBC does not remove the braces of any other value
             ok = ok && value.find_first_of(";{}") == std::string::npos;

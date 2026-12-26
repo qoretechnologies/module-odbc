@@ -681,6 +681,9 @@ nothing sub open(string str) {
             "a+b": "a b",
             "%c3%A4": "ä",
             "ä": "ä",
+            "%3B%7D": ";}",
+            "%7Bx%3b%7D": "{x;}",
+            "a}%20b": "a} b",
             "{%00}": "%00",
             "%00": NOTHING,
             "%00pass": NOTHING,
@@ -694,7 +697,8 @@ nothing sub open(string str) {
                 hash<PgLogin> login = listener.take();
                 assertEq(i.value, login.password, label + ", in the string: " + (ex.desc ?? ""));
                 assertEq(exists i.value ? "ODBC-CONNECTION-ERROR" : "ODBC-OPTION-ERROR", ex.err, label);
-                if (i.key =~ /^{/) {
+                if (i.key =~ /[{}]/) {
+                    # the module writes such a password of a datasource in braces: it is not encoded
                     continue;
                 }
                 ex = connect(way, {"db": "pg", "user": "own-user", "pass": i.key});
