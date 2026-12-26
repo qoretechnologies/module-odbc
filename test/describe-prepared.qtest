@@ -1,6 +1,8 @@
 #!/usr/bin/env qore
 # -*- mode: qore; indent-tabs-mode: nil -*-
 %modern
+%prepend-module-path "${SCRIPT_DIR}/../build"
+
 %requires QUnit
 %exec-class PreparedDescriptionTest
 
@@ -11,11 +13,18 @@ class PreparedDescriptionTest inherits QUnit::Test {
     }
 
     describeTest() {
-        if (!ENV.QORE_DB_CONNSTR_ODBC_PGSQL) {
+        *string connstr = ENV.QORE_DB_CONNSTR_ODBC_PGSQL ?: ENV.QORE_DB_CONNSTR_ODBC;
+        if (!connstr) {
             testSkip("PostgreSQL ODBC test database not configured");
             return;
         }
-        Datasource ds(ENV.QORE_DB_CONNSTR_ODBC_PGSQL);
+        Datasource ds(connstr);
+        ds.open();
+        if (ds.getDriverRealName() != "PostgreSQL") {
+            ds.close();
+            testSkip("prepared description test requires a PostgreSQL ODBC connection");
+            return;
+        }
         on_exit ds.rollback();
         ds.exec("create temporary table c1_describe_test (id integer, txt varchar(24), amount numeric(10,2), "
             "fraction double precision, data bytea, flag boolean, day date)");
